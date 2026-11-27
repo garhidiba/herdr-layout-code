@@ -17,7 +17,11 @@ export const selectCols = (c0, c1, rows) => ({ anchor: cell(0, c0), focus: cell(
 export const selectAll = (rows, cols) => ({ anchor: cell(0, 0), focus: cell(rows - 1, cols - 1), active: cell(0, 0) });
 
 // Ctrl/⌘+click or drag: `next` (a selectCell / selectRows / selectCols result) becomes the active range, the current ones kept.
-export const addRange = (s, next) => ({ ...next, more: [...(s.more ?? []), { anchor: s.anchor, focus: s.focus }] });
+// A range equal to the new one is dropped, so clicking the same cell again does not stack copies.
+export function addRange(s, next) {
+  const same = (a, b) => JSON.stringify(boxOf(a.anchor, a.focus)) === JSON.stringify(boxOf(b.anchor, b.focus));
+  return { ...next, more: [...(s.more ?? []), { anchor: s.anchor, focus: s.focus }].filter(m => !same(m, next)) };
+}
 
 // The selected rectangle, inclusive.
 export function rectOf(s) {
@@ -26,6 +30,24 @@ export function rectOf(s) {
 const boxOf = (a, f) => ({ r0: Math.min(a.r, f.r), r1: Math.max(a.r, f.r), c0: Math.min(a.c, f.c), c1: Math.max(a.c, f.c) });
 // Every selected rectangle, the active range last.
 export const rectsOf = (s) => [...(s.more ?? []).map(m => boxOf(m.anchor, m.focus)), rectOf(s)];
+// Spans [a, b] sorted, with overlapping or touching ones joined.
+export function mergeSpans(spans) {
+  const out = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+// The same cells as non-overlapping rectangles, so a translucent fill lands once on each however the ranges overlap.
+export function unionRects(rects) {
+  const ys = [...new Set(rects.flatMap(q => [q.r0, q.r1 + 1]))].sort((a, b) => a - b), out = [];
+  for (let i = 0; i + 1 < ys.length; i++) {
+    const r0 = ys[i], r1 = ys[i + 1] - 1;
+    for (const [c0, c1] of mergeSpans(rects.filter(q => q.r0 <= r0 && q.r1 >= r1).map(q => [q.c0, q.c1]))) out.push({ r0, r1, c0, c1 });
+  }
+  return out;
+}
 export const rectCells = (q) => (q.r1 - q.r0 + 1) * (q.c1 - q.c0 + 1);
 
 // An arrow (or Tab, Enter): moves the active cell and collapses the range onto it; with `extend` (Shift) moves the

@@ -2,7 +2,7 @@
 // The CSV sheet's selection rules (selection.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, moveBy, clampSel, pasteRange, fillPlan } from "../selection.js";
+import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, unionRects, mergeSpans, moveBy, clampSel, pasteRange, fillPlan } from "../selection.js";
 
 test("a click selects one cell, which is also the active one", () => {
   const s = selectCell(3, 2);
@@ -86,4 +86,19 @@ test("copyShape: same rows go side by side, same columns one under the other, an
   assert.deepEqual(copyShape([{ r0: 5, r1: 5, c0: 1, c1: 2 }, { r0: 1, r1: 2, c0: 1, c1: 2 }]), { rows: [1, 2, 5], cols: [1, 2] });
   assert.deepEqual(copyShape([{ r0: 1, r1: 2, c0: 1, c1: 2 }]), { rows: [1, 2], cols: [1, 2] }, "one range as before");
   assert.equal(copyShape([{ r0: 1, r1: 2, c0: 1, c1: 2 }, { r0: 5, r1: 5, c0: 4, c1: 4 }]), null);
+});
+
+test("adding the same cell again does not pile up copies of it", () => {
+  let s = selectCell(2, 3);
+  for (let i = 0; i < 5; i++) s = addRange(s, selectCell(2, 3));
+  assert.equal(rectsOf(s).length, 1);
+  s = addRange(addRange(selectCell(1, 1), selectCell(4, 4)), selectCell(1, 1));
+  assert.equal(rectsOf(s).length, 2, "an earlier range re-added moves to the end instead of doubling");
+});
+
+test("unionRects covers each cell once, however the ranges overlap; mergeSpans joins touching spans", () => {
+  const cells = (rs) => rs.reduce((n, q) => n + rectCells(q), 0);
+  const u = unionRects([{ r0: 1, r1: 3, c0: 1, c1: 3 }, { r0: 2, r1: 5, c0: 3, c1: 4 }, { r0: 2, r1: 2, c0: 2, c1: 2 }, { r0: 1, r1: 3, c0: 1, c1: 3 }]);
+  assert.equal(cells(u), 9 + 8 - 2);
+  assert.deepEqual(mergeSpans([[5, 6], [1, 2], [3, 3], [9, 9], [2, 4]]), [[1, 6], [9, 9]]);
 });

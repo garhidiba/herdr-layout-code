@@ -33,7 +33,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { columnLabel, isNumber, cellText, visibleColumns, clampX, scrollToShow, columnStarts, columnAt, toTsv, parseCsv, thumbOf, scrollAtTrack } from "./csv.js";
 import { axisSpans, axisAt, axisEnd, sourceRow, viewRows } from "./sheetview.js";
-import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, moveBy, clampSel, pasteRange, fillPlan } from "./selection.js";
+import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, unionRects, mergeSpans, moveBy, clampSel, pasteRange, fillPlan } from "./selection.js";
 
 const ROW_H = 22, LETTERS_H = 20, BAR = 12, TOOLS_H = 26, SORT_W = 24;
 // A column edge's grab zone either side of it, and the widths a drag keeps to.
@@ -487,11 +487,12 @@ export class SheetGrid {
     const a = this.sel.active;
     // Each selected range's whole rows and columns, faintly tinted under it so its rows and columns read at a glance.
     const band = b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.04);
+    // Translucent layers must not stack: the bands go by merged row and column spans, the fill by non-overlapping rectangles.
+    const all = rectsOf(this.sel);
     const marks = [
-      ...rectsOf(this.sel).flatMap(q => [
-        ...(q.r1 - q.r0 < rows - 1 ? box(q.r0, q.r1, 0, sheet.cols - 1).map(band) : []),     // none for whole columns
-        ...(q.c1 - q.c0 < sheet.cols - 1 ? box(0, rows - 1, q.c0, q.c1).map(band) : []),     // nor whole rows
-        ...box(q.r0, q.r1, q.c0, q.c1).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.18))]),
+      ...mergeSpans(all.filter(q => q.r1 - q.r0 < rows - 1).map(q => [q.r0, q.r1])).flatMap(([a, b]) => box(a, b, 0, sheet.cols - 1).map(band)),     // none for whole columns
+      ...mergeSpans(all.filter(q => q.c1 - q.c0 < sheet.cols - 1).map(q => [q.c0, q.c1])).flatMap(([a, b]) => box(0, rows - 1, a, b).map(band)),     // nor whole rows
+      ...unionRects(all).flatMap(q => box(q.r0, q.r1, q.c0, q.c1)).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.18)),
       ...box(a.r, a.r, a.c, a.c).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).border_2().border_color(c.accent)),
     ];
     const at = this.edit && box(this.edit.r, this.edit.r, this.edit.c, this.edit.c)[0];

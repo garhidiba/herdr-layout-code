@@ -389,7 +389,7 @@ test("Ctrl+click and ⌘+click add a cell as a new range; Ctrl+drag extends only
   grid.pointerUp();
   assert.deepEqual(rectsOf(grid.sel), [{ r0: 1, r1: 1, c0: 0, c1: 0 }, { r0: 3, r1: 4, c0: 2, c1: 3 }]);
   assert.deepEqual(grid.sel.active, { r: 3, c: 2 });
-  grid.mouseDown(press(60, 55, { modifiers: cmdMod, click_count: 2 }), cx);
+  grid.mouseDown(press(460, 150, { modifiers: cmdMod, click_count: 2 }), cx);
   assert.equal(grid.sel.more.length, 2, "⌘ adds too, and a double-click with it does not open the editor");
   assert.equal(grid.edit, null);
   grid.mouseDown(press(60, 55), cx);
@@ -433,6 +433,13 @@ test("in a sorted view, added ranges copy and clear the file rows they show", as
   assert.equal(cx.clip, "가방\n다람쥐");
   grid.keyDown({ key: "delete", modifiers: {} }, cx);
   assert.deepEqual(commits.at(-1).map(e => e.r).sort(), [1, 2]);
+});
+
+test("repeated Ctrl+clicks on one cell keep one range, so the highlight does not darken", () => {
+  const { grid, cx } = gridOf(table(10));
+  grid.mouseDown(press(60, 55), cx);
+  for (let i = 0; i < 4; i++) grid.mouseDown(press(260, 100, { modifiers: ctrl }), cx);
+  assert.equal(rectsOf(grid.sel).length, 2);
 });
 
 test("row and column commands refuse several ranges", () => {
