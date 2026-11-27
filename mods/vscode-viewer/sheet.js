@@ -6,7 +6,11 @@
 //   numbers and the two header rows stay put. No scroll container inside: a GPUI scroll area that moves stops the
 //   event, so a list scrolling down would swallow a diagonal swipe's sideways part.
 //   Selection (selection.js): click a cell, drag or Shift+click a range, click row numbers, letters or the corner for
-//   rows, columns or all; arrows move (Shift: extend), Tab moves right, ⌘A selects all, ⌘C copies the range as TSV.
+//   rows, columns or all; Ctrl/⌘+click or drag adds a separate range (cells, rows or columns) to the selection, which Shift
+//   and a drag then extend only the last of; a plain click or arrow goes back to one range. Arrows move (Shift: extend),
+//   Tab moves right, ⌘A selects all, ⌘C copies the ranges as TSV (several: side by side if they span the same rows, one
+//   under the other if the same columns, else refused). Delete clears every range; paste, fill and the row and column
+//   commands use the last range alone (the row and column commands refuse several).
 //   Editing (not on a remote, read-only file): double-click, Enter, F2 or typing opens an input on the active cell;
 //   Enter commits and moves down, Tab right, Esc cancels, leaving it commits. Delete/Backspace clear the range, ⌘V
 //   pastes TSV from the active cell (over the whole selection when it is a larger multiple of what was copied: one
@@ -29,7 +33,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { columnLabel, isNumber, cellText, visibleColumns, clampX, scrollToShow, columnStarts, columnAt, toTsv, parseCsv, thumbOf, scrollAtTrack } from "./csv.js";
 import { axisSpans, axisAt, axisEnd, sourceRow, viewRows } from "./sheetview.js";
-import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectCells, moveBy, clampSel, pasteRange, fillPlan } from "./selection.js";
+import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, moveBy, clampSel, pasteRange, fillPlan } from "./selection.js";
 
 const ROW_H = 22, LETTERS_H = 20, BAR = 12, TOOLS_H = 26, SORT_W = 24;
 // A column edge's grab zone either side of it, and the widths a drag keeps to.
@@ -181,13 +185,14 @@ export class SheetGrid {
       this.resize = { c: edge, at: e.position.x, from: g.widths[edge] };
       return;
     }
-    const shift = e.modifiers?.shift;
+    const shift = e.modifiers?.shift, add = e.modifiers?.platform || e.modifiers?.control;
+    const put = (s) => (add ? addRange(this.sel, s) : shift && this.sel.more ? { ...s, more: this.sel.more } : s);  // Shift extends the last range only
     if (h.r === 0 && h.c >= 0 && e.local_position.x >= axisEnd(h.c, this.colAxis()) - SORT_W) return this.cycleSort(h.c, cx);
     if (h.r < 0 && h.c < 0) this.sel = selectAll(g.rows, g.cols);
-    else if (h.r < 0) { const from = shift ? this.sel.anchor.c : h.c; this.sel = selectCols(from, h.c, g.rows); this.drag = { cols: from }; }
-    else if (h.c < 0) { const from = shift ? this.sel.anchor.r : h.r; this.sel = selectRows(from, h.r, g.cols); this.drag = { rows: from }; }
-    else if (e.click_count >= 2) return this.startEdit(h.r, h.c, null, cx);
-    else { this.sel = shift ? extendTo(this.sel, h.r, h.c) : selectCell(h.r, h.c); this.drag = { cells: true }; }
+    else if (h.r < 0) { const from = shift && !add ? this.sel.anchor.c : h.c; this.sel = put(selectCols(from, h.c, g.rows)); this.drag = { cols: from, more: this.sel.more }; }
+    else if (h.c < 0) { const from = shift && !add ? this.sel.anchor.r : h.r; this.sel = put(selectRows(from, h.r, g.cols)); this.drag = { rows: from, more: this.sel.more }; }
+    else if (e.click_count >= 2 && !add) return this.startEdit(h.r, h.c, null, cx);
+    else { this.sel = add ? addRange(this.sel, selectCell(h.r, h.c)) : shift ? extendTo(this.sel, h.r, h.c) : selectCell(h.r, h.c); this.drag = { cells: true }; }
     cx.notify();
   }
 
@@ -201,7 +206,8 @@ export class SheetGrid {
     const h = d && this.origin && this.hit({ x: e.position.x - this.origin.x, y: e.position.y - this.origin.y }), g = this.g;
     if (!h) return;
     const r = Math.max(0, h.r), c = Math.max(0, h.c);
-    const next = d.cols != null ? selectCols(d.cols, c, g.rows) : d.rows != null ? selectRows(d.rows, r, g.cols) : extendTo(this.sel, r, c);
+    let next = d.cols != null ? selectCols(d.cols, c, g.rows) : d.rows != null ? selectRows(d.rows, r, g.cols) : extendTo(this.sel, r, c);
+    if (d.more) next = { ...next, more: d.more };  // the ranges added before this drag stay
     if (JSON.stringify(next) !== JSON.stringify(this.sel)) { this.sel = next; cx.notify(); }
   }
   pointerUp() { this.thumb = null; this.drag = null; this.resize = null; }
@@ -236,7 +242,7 @@ export class SheetGrid {
     else if (ARROWS[k]) this.move(...ARROWS[k], m.shift, cx);
     else if (k === "tab") this.move(0, m.shift ? -1 : 1, false, cx);
     else if (k === "enter" || k === "f2") this.startEdit(a.r, a.c, null, cx);
-    else if (k === "delete" || k === "backspace") this.writeRange(rectOf(this.sel), () => "", cx);
+    else if (k === "delete" || k === "backspace") this.writeRange(rectsOf(this.sel), () => "", cx);
     else if (e.key_char && !/[\x00-\x1f\x7f]/.test(e.key_char) && !m.alt) this.startEdit(a.r, a.c, e.key_char, cx);
     else return;
     cx.stop_propagation();
@@ -275,34 +281,35 @@ export class SheetGrid {
     cx.notify();
   }
 
-  // Writes `valueAt(r, c)` into every cell of a view range (a clear, a paste), at the file rows it shows, within what
-  // one call can do.
+  // Writes `valueAt(r, c)` into every cell of a view range, or of several (a clear, a paste; a cell in two is written
+  // once), at the file rows it shows, within what one call can do.
   writeRange(q, valueAt, cx) {
     if (!this.writable()) return;
-    if (rectCells(q) > MAX_EDIT) { this.note = "Too many cells to change at once here: use Edit"; return; }
-    const edits = [];
-    for (let r = q.r0; r <= q.r1; r++) for (let c = q.c0; c <= q.c1; c++) {
-      const v = valueAt(r, c);
-      if (v !== this.value(r, c)) edits.push({ r: this.src(r), c, value: v });
+    const qs = [].concat(q);
+    if (qs.reduce((n, x) => n + rectCells(x), 0) > MAX_EDIT) { this.note = "Too many cells to change at once here: use Edit"; return; }
+    const edits = [], seen = new Set();
+    for (const q of qs) for (let r = q.r0; r <= q.r1; r++) for (let c = q.c0; c <= q.c1; c++) {
+      const v = valueAt(r, c), key = r * 65536 + c;
+      if (v !== this.value(r, c) && !seen.has(key)) { edits.push({ r: this.src(r), c, value: v }); seen.add(key); }
     }
     if (edits.length) this.actions.commit(edits, cx);
   }
 
-  // The range as TSV, read a few ms per tick (a big range takes a moment), then onto the clipboard: the rows as the
-  // view shows them when it starts.
+  // The ranges as TSV (selection.js copyShape: several go side by side or one under the other), read a few ms per tick
+  // (a big range takes a moment), then onto the clipboard: the rows as the view shows them when it starts.
   copy(cx) {
-    const q = rectOf(this.sel), n = rectCells(q);
-    if (n > MAX_COPY) { this.note = "Too many cells to copy at once"; return; }
-    const lines = [], sheet = this.sheet, order = this.order;
+    const qs = rectsOf(this.sel);
+    if (qs.reduce((s, q) => s + rectCells(q), 0) > MAX_COPY) { this.note = "Too many cells to copy at once"; return; }
+    const shape = copyShape(qs);
+    if (!shape) { this.note = "Can't copy several ranges that share no rows or columns"; return; }
+    const { rows, cols } = shape, n = rows.length * cols.length, lines = [], sheet = this.sheet, order = this.order;
     cx.spawn(async cx => {
-      for (let r = q.r0; r <= q.r1;) {
-        for (const until = Date.now() + 8; r <= q.r1 && Date.now() < until; r++) {
-          const row = [];
-          const src = sheet.rows[sourceRow(order, r)];
-          for (let c = q.c0; c <= q.c1; c++) row.push(src?.[c] ?? "");
-          lines.push(toTsv([row]));
+      for (let i = 0; i < rows.length;) {
+        for (const until = Date.now() + 8; i < rows.length && Date.now() < until; i++) {
+          const src = sheet.rows[sourceRow(order, rows[i])];
+          lines.push(toTsv([cols.map(c => src?.[c] ?? "")]));
         }
-        if (r <= q.r1) { this.note = `Copying… ${Math.round((r - q.r0) * 100 / (q.r1 - q.r0 + 1))}%`; cx.notify(); await cx.sleep(1); }
+        if (i < rows.length) { this.note = `Copying… ${Math.round(i * 100 / rows.length)}%`; cx.notify(); await cx.sleep(1); }
       }
       cx.write_to_clipboard(lines.join("\n"));
       this.note = `Copied ${n.toLocaleString()} cell${n === 1 ? "" : "s"}`;
@@ -344,7 +351,8 @@ export class SheetGrid {
     this.handle.focus();
     if (this.edit) this.finishEdit(true, cx);
     const q = rectOf(this.sel), r = Math.max(0, h.r), c = Math.max(0, h.c), inRows = r >= q.r0 && r <= q.r1, inCols = c >= q.c0 && c <= q.c1;
-    const inside = h.r < 0 ? this.wholeCols() && inCols : h.c < 0 ? this.wholeRows() && inRows : inRows && inCols;
+    const inside = h.r < 0 ? this.wholeCols() && inCols : h.c < 0 ? this.wholeRows() && inRows
+      : rectsOf(this.sel).some(x => r >= x.r0 && r <= x.r1 && c >= x.c0 && c <= x.c1);
     if (!inside) this.sel = h.r < 0 && h.c < 0 ? selectAll(g.rows, g.cols) : h.r < 0 ? selectCols(c, c, g.rows) : h.c < 0 ? selectRows(r, r, g.cols) : selectCell(r, c);
     this.menu = { x: e.local_position.x, y: e.local_position.y };
     cx.notify();
@@ -375,6 +383,7 @@ export class SheetGrid {
   // rows never above the header; columns in every row, the header too.
   restructure(what, cx) {
     if (!this.writable()) return cx.notify();
+    if (this.sel.more) { this.note = "Not for several ranges: select one"; return cx.notify(); }
     const q = rectOf(this.sel), rows = this.fileRows(q), k = q.c1 - q.c0 + 1, cols = this.g.cols;
     const below = rows.reduce((m, r) => Math.max(m, r + 1), 1), top = rows.reduce((m, r) => Math.min(m, r), below), n = Math.max(1, rows.length);
     const blank = () => Array.from({ length: n }, () => new Array(cols).fill(""));
@@ -475,13 +484,14 @@ export class SheetGrid {
       const ys = axisSpans(ra, rb, this.rowAxis()), xs = axisSpans(ca, cb, this.colAxis());
       return ys.flatMap(([top, bottom]) => xs.map(([left, right]) => ({ top, bottom, left, w: right - left })));
     };
-    const q = rectOf(this.sel), a = this.sel.active;
-    // The selection's whole rows and columns, faintly tinted under it so its rows and columns read at a glance.
+    const a = this.sel.active;
+    // Each selected range's whole rows and columns, faintly tinted under it so its rows and columns read at a glance.
     const band = b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.04);
     const marks = [
-      ...(q.r1 - q.r0 < rows - 1 ? box(q.r0, q.r1, 0, sheet.cols - 1).map(band) : []),     // none for whole columns
-      ...(q.c1 - q.c0 < sheet.cols - 1 ? box(0, rows - 1, q.c0, q.c1).map(band) : []),     // nor whole rows
-      ...box(q.r0, q.r1, q.c0, q.c1).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.18)),
+      ...rectsOf(this.sel).flatMap(q => [
+        ...(q.r1 - q.r0 < rows - 1 ? box(q.r0, q.r1, 0, sheet.cols - 1).map(band) : []),     // none for whole columns
+        ...(q.c1 - q.c0 < sheet.cols - 1 ? box(0, rows - 1, q.c0, q.c1).map(band) : []),     // nor whole rows
+        ...box(q.r0, q.r1, q.c0, q.c1).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).bg(c.accent).opacity(0.18))]),
       ...box(a.r, a.r, a.c, a.c).map(b => div().absolute().left(b.left).top(b.top).w(b.w).h(b.bottom - b.top).border_2().border_color(c.accent)),
     ];
     const at = this.edit && box(this.edit.r, this.edit.r, this.edit.c, this.edit.c)[0];

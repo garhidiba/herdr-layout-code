@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { texts, handler, fakeCx } from "./gpui-stub.mjs";
 import { sheetOf } from "../csv.js";
-import { selectCell, rectOf } from "../selection.js";
+import { selectCell, rectOf, rectsOf, addRange } from "../selection.js";
 
 register("./gpui-loader.mjs", import.meta.url);
 const { SheetGrid } = await import("../sheet.js");
@@ -375,4 +375,70 @@ test("Esc closes the menu, and row commands wait on a read-only file", () => {
   grid.keyDown(altCmd("-"), cx);
   assert.deepEqual(reshapes, []);
   assert.equal(grid.note, "Read-only (remote)");
+});
+
+// Ctrl/⌘+click adds ranges to the selection (selection.js addRange). Rows sit from y 42 (22 px each), columns from x 40 (100 px).
+const ctrl = { control: true }, cmdMod = { platform: true };
+
+test("Ctrl+click and ⌘+click add a cell as a new range; Ctrl+drag extends only that one; a plain click goes back to one", () => {
+  const { grid, cx, draw } = gridOf(table(10));
+  draw();
+  grid.mouseDown(press(60, 55), cx);                         // A2
+  grid.mouseDown(press(260, 100, { modifiers: ctrl }), cx);  // C4
+  grid.pointerMove({ position: { x: 360, y: 125 } }, cx);    // drag on to D5
+  grid.pointerUp();
+  assert.deepEqual(rectsOf(grid.sel), [{ r0: 1, r1: 1, c0: 0, c1: 0 }, { r0: 3, r1: 4, c0: 2, c1: 3 }]);
+  assert.deepEqual(grid.sel.active, { r: 3, c: 2 });
+  grid.mouseDown(press(60, 55, { modifiers: cmdMod, click_count: 2 }), cx);
+  assert.equal(grid.sel.more.length, 2, "⌘ adds too, and a double-click with it does not open the editor");
+  assert.equal(grid.edit, null);
+  grid.mouseDown(press(60, 55), cx);
+  assert.equal(grid.sel.more, undefined);
+});
+
+test("Ctrl+click on a row number or column letter adds that whole row or column", () => {
+  const { grid, cx } = gridOf(table(10));
+  grid.mouseDown(press(60, 55), cx);
+  grid.mouseDown(press(10, 100, { modifiers: ctrl }), cx);
+  assert.deepEqual(rectsOf(grid.sel).map(q => [q.r0, q.r1, q.c0, q.c1]), [[1, 1, 0, 0], [3, 3, 0, 9]]);
+  grid.mouseDown(press(260, 10, { modifiers: ctrl }), cx);
+  assert.deepEqual(rectsOf(grid.sel).at(-1), { r0: 0, r1: 10, c0: 2, c1: 2 });
+  assert.equal(grid.sel.more.length, 2);
+});
+
+test("Delete clears every range in one commit; copy joins ranges on the same rows and refuses unrelated ones", async () => {
+  const { grid, cx, commits, draw } = gridOf(table(10));
+  draw();
+  grid.sel = addRange(selectCell(1, 0), selectCell(1, 2));
+  grid.keyDown({ key: "c", modifiers: { platform: true } }, cx);
+  await cx.idle();
+  assert.equal(cx.clip, "r1c0\tr1c2");
+  grid.keyDown({ key: "delete", modifiers: {} }, cx);
+  assert.deepEqual(commits, [[{ r: 1, c: 0, value: "" }, { r: 1, c: 2, value: "" }]]);
+  grid.sel = addRange(selectCell(1, 0), selectCell(3, 2));
+  cx.clip = "kept";
+  grid.keyDown({ key: "c", modifiers: { platform: true } }, cx);
+  await cx.idle();
+  assert.equal(cx.clip, "kept");
+  assert.match(grid.note, /share no rows or columns/);
+});
+
+test("in a sorted view, added ranges copy and clear the file rows they show", async () => {
+  const { grid, cx, commits, draw } = gridOf(people());
+  grid.mouseDown(press(...SORT_B), cx);
+  draw();
+  grid.sel = addRange(selectCell(1, 0), selectCell(2, 0));
+  grid.keyDown({ key: "c", modifiers: { platform: true } }, cx);
+  await cx.idle();
+  assert.equal(cx.clip, "가방\n다람쥐");
+  grid.keyDown({ key: "delete", modifiers: {} }, cx);
+  assert.deepEqual(commits.at(-1).map(e => e.r).sort(), [1, 2]);
+});
+
+test("row and column commands refuse several ranges", () => {
+  const { grid, cx, reshapes } = gridOf(table(10));
+  grid.sel = addRange(selectCell(1, 0), selectCell(3, 2));
+  grid.restructure("rowsAbove", cx);
+  assert.equal(reshapes.length, 0);
+  assert.match(grid.note, /several ranges/);
 });
