@@ -2,7 +2,7 @@
 // The CSV sheet's selection rules (selection.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectCells, moveBy, clampSel, pasteRange, fillPlan } from "../selection.js";
+import { selectCell, extendTo, selectRows, selectCols, selectAll, rectOf, rectsOf, rectCells, addRange, copyShape, moveBy, clampSel, pasteRange, fillPlan } from "../selection.js";
 
 test("a click selects one cell, which is also the active one", () => {
   const s = selectCell(3, 2);
@@ -58,4 +58,32 @@ test("fill down leaves the header row alone: a whole column fills from its first
   assert.deepEqual(fillPlan({ r0: 0, r1: 9, c0: 1, c1: 1 }, true), { from: 1, q: { r0: 2, r1: 9, c0: 1, c1: 1 } });
   assert.equal(fillPlan({ r0: 1, r1: 1, c0: 0, c1: 0 }, true), null);
   assert.equal(fillPlan({ r0: 0, r1: 0, c0: 0, c1: 3 }, true), null);
+});
+
+test("adding a range keeps the earlier ones, makes the new cell active, and Shift/drag extend only it", () => {
+  const s = addRange(extendTo(selectCell(1, 1), 2, 2), selectCell(5, 4));
+  assert.deepEqual(rectsOf(s), [{ r0: 1, r1: 2, c0: 1, c1: 2 }, { r0: 5, r1: 5, c0: 4, c1: 4 }]);
+  assert.deepEqual(s.active, { r: 5, c: 4 });
+  assert.deepEqual(rectsOf(extendTo(s, 7, 6)), [{ r0: 1, r1: 2, c0: 1, c1: 2 }, { r0: 5, r1: 7, c0: 4, c1: 6 }]);
+  assert.equal(rectsOf(moveBy(s, 1, 0, true, 10, 10)).length, 2, "Shift+arrow keeps the others");
+});
+
+test("a plain click, arrow, row or column selection goes back to one range", () => {
+  const s = addRange(selectCell(1, 1), selectCell(5, 4));
+  assert.equal(rectsOf(selectCell(2, 2)).length, 1);
+  assert.equal(rectsOf(moveBy(s, 1, 0, false, 10, 10)).length, 1);
+  assert.equal(rectsOf(selectRows(1, 2, 5)).length, 1);
+  assert.equal(rectsOf(selectAll(10, 5)).length, 1);
+});
+
+test("clampSel holds every added range inside a shrunk sheet", () => {
+  const s = clampSel(addRange(selectCell(8, 8), selectCell(9, 9)), 4, 4);
+  assert.deepEqual(rectsOf(s), [{ r0: 3, r1: 3, c0: 3, c1: 3 }, { r0: 3, r1: 3, c0: 3, c1: 3 }]);
+});
+
+test("copyShape: same rows go side by side, same columns one under the other, anything else is refused", () => {
+  assert.deepEqual(copyShape([{ r0: 1, r1: 2, c0: 4, c1: 4 }, { r0: 1, r1: 2, c0: 0, c1: 1 }]), { rows: [1, 2], cols: [0, 1, 4] });
+  assert.deepEqual(copyShape([{ r0: 5, r1: 5, c0: 1, c1: 2 }, { r0: 1, r1: 2, c0: 1, c1: 2 }]), { rows: [1, 2, 5], cols: [1, 2] });
+  assert.deepEqual(copyShape([{ r0: 1, r1: 2, c0: 1, c1: 2 }]), { rows: [1, 2], cols: [1, 2] }, "one range as before");
+  assert.equal(copyShape([{ r0: 1, r1: 2, c0: 1, c1: 2 }, { r0: 5, r1: 5, c0: 4, c1: 4 }]), null);
 });

@@ -1,5 +1,7 @@
 // The CSV sheet's selection (sheet.js), as in a spreadsheet: an anchor and a focus cell spanning a rectangle, and the
 // active cell that typing, Enter and plain arrows start from. A cell is { r, c }; row 0 is the header row. Pure.
+// Ctrl/⌘+click adds ranges: `more` ([{ anchor, focus }], absent for one range) holds the earlier ones, and anchor, focus
+// and active belong to the last one added, the only one Shift and a drag extend. Any plain selection drops `more`.
 
 const cell = (r, c) => ({ r, c });
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -14,10 +16,16 @@ export const selectRows = (r0, r1, cols) => ({ anchor: cell(r0, 0), focus: cell(
 export const selectCols = (c0, c1, rows) => ({ anchor: cell(0, c0), focus: cell(rows - 1, c1), active: cell(0, c0) });
 export const selectAll = (rows, cols) => ({ anchor: cell(0, 0), focus: cell(rows - 1, cols - 1), active: cell(0, 0) });
 
+// Ctrl/⌘+click or drag: `next` (a selectCell / selectRows / selectCols result) becomes the active range, the current ones kept.
+export const addRange = (s, next) => ({ ...next, more: [...(s.more ?? []), { anchor: s.anchor, focus: s.focus }] });
+
 // The selected rectangle, inclusive.
 export function rectOf(s) {
   return { r0: Math.min(s.anchor.r, s.focus.r), r1: Math.max(s.anchor.r, s.focus.r), c0: Math.min(s.anchor.c, s.focus.c), c1: Math.max(s.anchor.c, s.focus.c) };
 }
+const boxOf = (a, f) => ({ r0: Math.min(a.r, f.r), r1: Math.max(a.r, f.r), c0: Math.min(a.c, f.c), c1: Math.max(a.c, f.c) });
+// Every selected rectangle, the active range last.
+export const rectsOf = (s) => [...(s.more ?? []).map(m => boxOf(m.anchor, m.focus)), rectOf(s)];
 export const rectCells = (q) => (q.r1 - q.r0 + 1) * (q.c1 - q.c0 + 1);
 
 // An arrow (or Tab, Enter): moves the active cell and collapses the range onto it; with `extend` (Shift) moves the
@@ -30,7 +38,8 @@ export function moveBy(s, dr, dc, extend, rows, cols) {
 // The selection held to a sheet that may have shrunk (a reload, an undo).
 export function clampSel(s, rows, cols) {
   const fit = (p) => cell(clamp(p.r, 0, rows - 1), clamp(p.c, 0, cols - 1));
-  return { anchor: fit(s.anchor), focus: fit(s.focus), active: fit(s.active) };
+  const out = { anchor: fit(s.anchor), focus: fit(s.focus), active: fit(s.active) };
+  return s.more ? { ...out, more: s.more.map(m => ({ anchor: fit(m.anchor), focus: fit(m.focus) })) } : out;
 }
 
 // Where a pasted block `h` x `w` goes: the whole selection `q` when it is larger and a whole multiple of the block (one
@@ -49,4 +58,14 @@ export function fillPlan(q, down) {
   const lo = down ? Math.max(q.r0, 1) : q.c0, hi = down ? q.r1 : q.c1, from = lo < hi ? lo : lo - 1;
   if (hi < lo || from < (down ? 1 : 0)) return null;
   return { from, q: down ? { ...q, r0: from + 1 } : { ...q, c0: from + 1 } };
+}
+
+// What a copy of several ranges takes, as a spreadsheet does: ranges over the same rows go side by side (left to right),
+// over the same columns one under the other (top to bottom). Returns { rows, cols } (the rows and columns to read, in
+// order), or null when the ranges share neither, which a copy refuses.
+export function copyShape(rects) {
+  const span = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i), f = rects[0];
+  if (rects.every(q => q.r0 === f.r0 && q.r1 === f.r1)) return { rows: span(f.r0, f.r1), cols: [...rects].sort((a, b) => a.c0 - b.c0).flatMap(q => span(q.c0, q.c1)) };
+  if (rects.every(q => q.c0 === f.c0 && q.c1 === f.c1)) return { rows: [...rects].sort((a, b) => a.r0 - b.r0).flatMap(q => span(q.r0, q.r1)), cols: span(f.c0, f.c1) };
+  return null;
 }
