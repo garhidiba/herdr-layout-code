@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 const TIMEOUT_MS = 10000;
 const REFRESH_TIMEOUT_MS = 15000;
 const BASE = process.env.AGY_QUOTA_BASE || "https://daily-cloudcode-pa.googleapis.com/v1internal";
-const USER_AGENT = "antigravity/99.0.0 darwin/arm64";
+const USER_AGENT = process.env.AGY_USER_AGENT || "antigravity/acp/1.5.20 darwin/arm64";
 
 class Fail extends Error {
   constructor(msg, code = 2, status = null) {
