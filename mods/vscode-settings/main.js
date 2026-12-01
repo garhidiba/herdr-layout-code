@@ -596,7 +596,7 @@ export default class Settings extends View {
       .child(this.section(t, "Antigravity"))
       .child(this.row(t, "Antigravity", "Gemini 5-Hour Session", "Show the Gemini 5-hour session usage window.",
         this.toggle(t, "statusBar.usage.agy.geminiSession", "Antigravity Gemini 5-Hour Session")))
-      .child(this.row(t, "Antigravity", "Gemini Weekly", "Show the Gemini weekly usage window.",
+      .child(this.row(t, "Antigravity", "Gemini Weekly", "Show the Gemini weekly usage window when provided by the API.",
         this.toggle(t, "statusBar.usage.agy.geminiWeekly", "Antigravity Gemini Weekly")))
       .child(this.row(t, "Antigravity", "Claude/GPT 5-Hour Session", "Show the Claude/GPT 5-hour session usage window.",
         this.toggle(t, "statusBar.usage.agy.claudeGptSession", "Antigravity Claude/GPT 5-Hour Session")))

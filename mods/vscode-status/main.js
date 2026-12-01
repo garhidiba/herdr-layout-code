@@ -318,11 +318,12 @@ export default class WorkspaceStatus extends View {
       ].filter(([, , w, extra]) => w?.length || extra).map(([name, title, wins, extra, note, footer, surfaces]) =>
         HoverCard.new(`usage-${name}`).anchor("bottom_center").open_delay(200).trigger(
         h_flex().gap(6).items_center().child(image(`mods/vscode-status/${name}.svg`).w(13).h(13).flex_none())
-          .children((wins.some(w => !w.model) ? barWindows(wins) : wins).map(w => {
+          .children((name === "agy" ? wins : (wins.some(w => !w.model) ? barWindows(wins) : wins)).map(w => {
             if (w.used === null) return div().text_color(t.dim).child("–");
             const color = tint(t, w);
+            const text = name === "agy" && w.model ? `${w.model} ${w.name || (w.weekly ? "7d" : "5h")}` : (w.name ? (w.model ?? w.name) : "");
             return h_flex().gap(5).items_center()
-              .when(Boolean(w.name), el => el.child(div().text_color(t.dim).child(w.model ?? w.name)))
+              .when(Boolean(text), el => el.child(div().text_color(t.dim).child(text)))
               .child(div().w(40).h(5).rounded(3).bg(t.border).overflow_hidden().child(div().w(Math.max(2, Math.round(40 * w.used / 100))).h(5).rounded(3).bg(color)))
               .child(div().text_color(w.used >= 90 ? t.ansi1 : t.muted).child(`${w.used}%`));
           }))
