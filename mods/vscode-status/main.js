@@ -17,10 +17,11 @@ const clock = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.
 
 function windowLabel(w) {
   if (!w) return null;
-  const ms = w.resets_at * 1000 - Date.now();
   const base = w.window_minutes >= 10080 ? "Weekly" : `${Math.round(w.window_minutes / 60)}-hour session`;
   const title = w.title ?? (w.model ? `${w.model} ${base.toLowerCase()}` : base), model = w.model ?? null;
   const extra = { key: w.key ?? null, weekly: w.window_minutes >= 10080, model, severity: w.severity, share: w.share };
+  if (w.resets_at == null) return { used: Math.round(w.used_percent), name: "", title, ...extra, reset: "starts on next use" };
+  const ms = w.resets_at * 1000 - Date.now();
   if (!(ms > 0)) return { used: 0, name: "", title, ...extra, reset: "window has reset" };
   const mins = Math.ceil(ms / 60000);
   const hours = Math.floor(mins / 60);
@@ -291,7 +292,7 @@ export default class WorkspaceStatus extends View {
           .child(div().text_size(11).text_color(t.dim).child(w.reset))
           .when(Boolean(w.share), el => el.child(div().text_size(11).text_color(t.dim).child(`${w.share.used}% of weekly · allowance ${w.share.allowance}%`)));
       }))
-      .when(wins.every(w => w.used === null), el => el.child(div().text_color(t.dim).child("No data yet. It appears once a session refreshes its status line.")))
+      .when(wins.every(w => w.used === null) && !note, el => el.child(div().text_color(t.dim).child("No data yet. It appears once a session refreshes its status line.")))
       .when(Boolean(surfaces), el => el.child(div().text_size(11).text_color(t.dim).child(`This week by surface: ${surfaces}`)))
       .when(Boolean(extra), el => el.child(h_flex().justify_between().child(div().text_color(t.muted).child("Credits")).child(div().child(extra))))
       .when(Boolean(note), el => el.child(div().text_size(11).text_color(t.dim).child(note)))
@@ -313,7 +314,7 @@ export default class WorkspaceStatus extends View {
       .children([
         ["claude", "Claude", filterProviderWindows("claude", this.claude, this.usageCfg.show), this.claudeCredits, this.claudeAt ? `Updated ${clock(this.claudeAt)}` : null, this.resetLink(t, "Claude"), this.surfaces],
         ["codex", "Codex", filterProviderWindows("codex", this.codex, this.usageCfg.show), this.usageCfg.show.codex.credits ? this.codexCredits : null, null, this.codexResets(t), null],
-        ["agy", "Antigravity", filterProviderWindows("agy", this.agy, this.usageCfg.show), null, this.agyNote(), null, null],
+        ["agy", "Antigravity", filterProviderWindows("agy", this.agy?.length ? this.agy : (this.agyError ? [{ name: "", used: null }] : null), this.usageCfg.show), null, this.agyNote(), null, null],
       ].filter(([, , w, extra]) => w?.length || extra).map(([name, title, wins, extra, note, footer, surfaces]) =>
         HoverCard.new(`usage-${name}`).anchor("bottom_center").open_delay(200).trigger(
         h_flex().gap(6).items_center().child(image(`mods/vscode-status/${name}.svg`).w(13).h(13).flex_none())

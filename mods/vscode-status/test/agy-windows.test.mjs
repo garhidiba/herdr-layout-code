@@ -63,7 +63,7 @@ test("isExhausted without remainingFraction reports 100% used; bad input gives e
   });
   assert.equal(w.length, 1);
   assert.equal(w[0].used_percent, 100);
-  for (const v of [null, undefined, "x", {}, { models: { "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.5 } } } }]) {
+  for (const v of [null, undefined, "x", {}, { models: { "gemini-2.5-pro": { quotaInfo: {} } } }, { models: { "gemini-2.5-pro": { quotaInfo: { remainingFraction: NaN } } } }]) {
     assert.deepEqual(agyWindows(v), []);
   }
 });
@@ -213,4 +213,59 @@ test("usageConfigOf and filterProviderWindows toggle each provider's windows ind
     { key: "3p-weekly", model: "Claude/GPT", weekly: true, used: 72 },
   ];
   assert.deepEqual(filterProviderWindows("agy", agyWins, cfg.show).map(w => w.key), ["gemini-5h", "3p-weekly"]);
+});
+
+test("unused windows without resetTime report 0% used and null resets_at", () => {
+  const w = agyWindows({
+    summary: {
+      groups: [{
+        displayName: "Claude and GPT models",
+        buckets: [{ bucketId: "3p-5h", window: "5h", remainingFraction: 1 }],
+      }],
+    },
+    models: {
+      "gemini-2.5-pro": { quotaInfo: { remainingFraction: 1 } },
+    },
+  });
+  assert.deepEqual(w.map(x => [x.key, x.used_percent, x.resets_at]), [
+    ["gemini-5h", 0, null],
+    ["3p-5h", 0, null],
+  ]);
+});
+
+test("geminiModelWindows prefers finite resets_at over null on tied used_percent", () => {
+  const firstNull = agyWindows({
+    models: {
+      "gemini-3-flash": { quotaInfo: { remainingFraction: 0.5 } },
+      "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.5, resetTime: iso5h } },
+    },
+  });
+  assert.equal(firstNull[0].resets_at, sec5h);
+
+  const secondNull = agyWindows({
+    models: {
+      "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.5, resetTime: iso5h } },
+      "gemini-3-flash": { quotaInfo: { remainingFraction: 0.5 } },
+    },
+  });
+  assert.equal(secondNull[0].resets_at, sec5h);
+});
+
+test("filterProviderWindows keeps agy placeholder iff any agy toggle is enabled", () => {
+  const placeholder = [{ name: "", used: null }];
+  const oneOn = usageConfigOf(JSON.stringify({
+    "statusBar.usage.agy.geminiSession": false,
+    "statusBar.usage.agy.geminiWeekly": false,
+    "statusBar.usage.agy.claudeGptSession": false,
+    "statusBar.usage.agy.claudeGptWeekly": true,
+  }));
+  assert.deepEqual(filterProviderWindows("agy", placeholder, oneOn.show), placeholder);
+
+  const allOff = usageConfigOf(JSON.stringify({
+    "statusBar.usage.agy.geminiSession": false,
+    "statusBar.usage.agy.geminiWeekly": false,
+    "statusBar.usage.agy.claudeGptSession": false,
+    "statusBar.usage.agy.claudeGptWeekly": false,
+  }));
+  assert.deepEqual(filterProviderWindows("agy", placeholder, allOff.show), []);
 });

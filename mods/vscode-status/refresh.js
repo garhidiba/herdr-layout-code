@@ -79,7 +79,9 @@ export function filterProviderWindows(provider, wins, show) {
     return wins.filter(w => (w.weekly ? cfg.weekly : cfg.session));
   }
   if (provider === "agy") {
+    const any = cfg.geminiSession || cfg.geminiWeekly || cfg.claudeGptSession || cfg.claudeGptWeekly;
     return wins.filter(w => {
+      if (w.used === null) return any;
       if (w.model) return w.weekly ? cfg.claudeGptWeekly : cfg.claudeGptSession;
       return w.weekly ? cfg.geminiWeekly : cfg.geminiSession;
     });

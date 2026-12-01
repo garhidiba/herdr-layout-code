@@ -4,13 +4,13 @@ const epoch = (at) => typeof at === "number" ? at : Date.parse(at) / 1000;
 
 function usedFrom(quota) {
   if (!quota || typeof quota !== "object") return null;
-  const at = epoch(quota.resetTime);
-  if (!Number.isFinite(at)) return null;
+  const rawAt = quota.resetTime != null ? epoch(quota.resetTime) : NaN;
+  const resets_at = Number.isFinite(rawAt) ? rawAt : null;
   if (typeof quota.remainingFraction === "number" && Number.isFinite(quota.remainingFraction)) {
     const rem = Math.min(1, Math.max(0, quota.remainingFraction));
-    return { used_percent: (1 - rem) * 100, resets_at: at };
+    return { used_percent: (1 - rem) * 100, resets_at };
   }
-  if (quota.isExhausted === true) return { used_percent: 100, resets_at: at };
+  if (quota.isExhausted === true) return { used_percent: 100, resets_at };
   return null;
 }
 
@@ -63,7 +63,7 @@ function geminiModelWindows(models, coveredMain) {
       if (!/^gemini-/i.test(id)) continue;
       const u = usedFrom(m?.[field]);
       if (!u) continue;
-      if (!best || u.used_percent > best.used_percent || (u.used_percent === best.used_percent && u.resets_at < best.resets_at)) {
+      if (!best || u.used_percent > best.used_percent || (u.used_percent === best.used_percent && (u.resets_at ?? Infinity) < (best.resets_at ?? Infinity))) {
         best = { key, model: null, used_percent: u.used_percent, window_minutes: windowMins, resets_at: u.resets_at };
       }
     }
@@ -75,7 +75,7 @@ function geminiModelWindows(models, coveredMain) {
   ].filter(Boolean);
 }
 
-/** @returns {{key:string, model:string|null, used_percent:number, window_minutes:number, resets_at:number}[]} resets_at in epoch seconds */
+/** @returns {{key:string, model:string|null, used_percent:number, window_minutes:number, resets_at:number|null}[]} resets_at in epoch seconds */
 export function agyWindows(data) {
   if (!data || typeof data !== "object") return [];
   const summary = summaryWindows(data.summary);
