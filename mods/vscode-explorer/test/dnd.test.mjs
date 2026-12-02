@@ -1,7 +1,7 @@
 // node --test mods/vscode-explorer/test/dnd.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ROW, clampTop, rowAt, shown, scrollToShow, dragStarted, dropFolder, dragTarget, targetRange } from "../dnd.js";
+import { ROW, clampTop, rowAt, shown, scrollToShow, dragStarted, dropFolder, dragTarget, dragTargetMany, targetRange } from "../dnd.js";
 
 // src/ (open) > lib/ (open) > a.js ; src/b.js ; README.md
 const rows = [
@@ -59,6 +59,13 @@ test("a folder can't be dragged into itself or below it; files and other folders
   assert.equal(dragTarget(rows[4], rows, 1), "src/lib");
   assert.equal(dragTarget(rows[2], rows, -1), "");
   assert.equal(dragTarget({ path: "srcx", dir: true }, rows, 0), "src", "a name that only starts the same is not inside");
+});
+
+test("dragTargetMany rejects empty selection or any folder dragged into itself or below", () => {
+  assert.equal(dragTargetMany([], rows, 0), null);
+  assert.equal(dragTargetMany([rows[2], rows[4]], rows, 0), "src");
+  assert.equal(dragTargetMany([rows[0], rows[4]], rows, 2), null, "src cannot go into src/lib");
+  assert.equal(dragTargetMany([rows[1], rows[4]], rows, 3), "src");
 });
 
 test("the drop highlight covers the target folder and everything shown below it", () => {

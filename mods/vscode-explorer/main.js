@@ -1,20 +1,21 @@
 // A lazy file explorer for the focused pane's folder, with Material Icon Theme icons.
 // Click a file to edit it in a new terminal tab (vsedit, on the remote machine for a remote space once installed
-// there); images open in the vscode-viewer mod tab. Cmd+click opens it in VS Code. Right-click opens a VS Code-style menu
-// (menu.js), which runs as an overlay of this same mod. The active editor's file is revealed and highlighted in the tree
-// (VS Code's explorer.autoReveal).
+// there); images open in the vscode-viewer mod tab. Cmd/Ctrl+click toggles selection; Shift+click selects a range.
+// Right-click opens a VS Code-style menu (menu.js), which runs as an overlay of this same mod. The active editor's file
+// is revealed and highlighted in the tree (VS Code's explorer.autoReveal).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, terminals, machines, exec, hc, readTextFile, watchFolder, theme, window, appHome, props, shared, setShared, notify, nextCommand, openOverlay, layout } from "herdr";
 import { freshRoot, encode, decode } from "./cache.js";
-import { ExplorerMenu, ExplorerDialog, TabMenu, openMenu, openInCode, explorerAction, download, DOWNLOAD, refreshKey, openFile, splitOpen, remote, warm, REVEAL, terminalRows, IMAGE_OPEN } from "./menu.js";
+import { ExplorerMenu, ExplorerDialog, TabMenu, openMenu, explorerAction, download, DOWNLOAD, refreshKey, openFile, splitOpen, remote, warm, REVEAL, terminalRows, IMAGE_OPEN } from "./menu.js";
 import { OPEN_AT } from "./split.js";
 import { WARM } from "./warm.js";
 import { createCore, relevant, stampOf, stale } from "./core.js";
 import { editorFileOf, autoRevealOf, revealPath, within, isImage, DETAILS, downloadAsked } from "./paths.js";
 import { treeAction, step } from "./keys.js";
+import { emptySel, selectOne, toggleOne, selectRange, extendStep, selectAll, pruneBelow, selectedRows, topLevelRows } from "./selection.js";
 import { keysOs } from "./remote.js";
-import { ROW, clampTop, rowAt, shown, scrollToShow, dragStarted, dropFolder, dragTarget, targetRange } from "./dnd.js";
+import { ROW, clampTop, rowAt, shown, scrollToShow, dragStarted, dropFolder, dragTargetMany, targetRange } from "./dnd.js";
 import { createDesktop } from "./desktop.js";
 import { createDetails } from "./details.js";
 import { createRestore } from "./restore.js";
@@ -36,8 +37,6 @@ function imageSash(card) {
 }
 // vscode-tabs' drag.js DRAG_BACK: its drag overlay hands a file drag back to the tree.
 const DRAG_BACK = "vscode-tabs.drag-back";
-// Herdr starts with PATH=/usr/bin:/bin, so Homebrew/user tools (node, code, codex, trash) are looked up here too.
-const userExec = (cmd, args, opts) => exec("sh", ["-c", 'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec "$0" "$@"', cmd, ...args], opts);
 
 // The project you work in: the focused terminal's folder. Editor and diff tabs have no folder, so focusing
 // them keeps this space's last project instead of reloading; a fresh space starts at its first terminal's folder.
@@ -165,6 +164,7 @@ export default class Files extends View {
     Object.assign(lastRoot, restored.lastRoot);
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.dirty = new Map();
     this.icons = null;
+    this.sel = emptySel();
     // The tree scrolls itself (dnd.js): `top` pixels scrolled, `height` the viewport's. The handle takes the keyboard
     // while a row is dragged, for Escape.
     this.top = 0; this.height = 0;
@@ -318,7 +318,7 @@ export default class Files extends View {
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(saved?.entries); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = saved?.marks ?? {}; this.dirty = new Map(saved?.dirty); this.watched = null; this.error = null; this.limited = false;
-      this.loading = false; this.again = false; this.active = null; this.selected = null; this.revealing = null;
+      this.loading = false; this.again = false; this.active = null; this.sel = emptySel(); this.revealing = null;
     }
     if (!cwd) return;
     // A file operation's refresh during a load runs once that load ends: the load may have listed the folder before the
@@ -367,6 +367,7 @@ export default class Files extends View {
       this.folders.delete(folder);
       this.entries.delete(folder);
     }
+    this.sel = pruneBelow(this.sel, path);
   }
 
   // Opens a folder, listing it unless it is listed or being listed.
@@ -457,9 +458,9 @@ export default class Files extends View {
     cx.spawn(cx => openFile(file, { on, folder, place }, cx));
   }
 
-  menu(abs, dir, cx) {
+  menu(abs, dir, cx, picked = []) {
     cx.stop_propagation();
-    if (this.root) openMenu({ path: abs, root: this.root, dir, on: this.on });
+    if (this.root) openMenu({ path: abs, root: this.root, dir, on: this.on, ...(picked.length > 1 ? { items: picked.map(r => ({ path: r.abs, dir: r.dir })) } : {}) });
   }
 
   // The shown rows as data (render() draws the ones on screen). `inherited` is "U" below an untracked folder:
@@ -480,7 +481,7 @@ export default class Files extends View {
   // would land in, and the rows below it, the hover color. The selected row takes `selection` while the tree holds the
   // keyboard (list.activeSelectionBackground), else `selected` as the active file.
   row(r, t, target, focused) {
-    const color = GIT_COLOR[r.status], icon = this.icon(r.name, r.dir, r.open), picked = r.path === this.selected;
+    const color = GIT_COLOR[r.status], icon = this.icon(r.name, r.dir, r.open), picked = this.sel.items.has(r.path);
     const active = r.path === this.active || picked, fill = picked && focused ? t.selection : t.selected;
     return h_flex().w_full().h(ROW).flex_none().pl(6 + r.depth * 12).pr(16).gap(5).items_center().rounded(4).cursor_pointer()
       .when(active, el => el.bg(fill)).when(!active && target, el => el.bg(t.hover)).when(!active, el => el.hover(s => s.bg(t.hover)))
@@ -493,9 +494,11 @@ export default class Files extends View {
   // A press on the rows: on a row it may become a drag (pointerMove), otherwise its release is a click (release).
   press(e, rows) {
     if (!e.local_position) return;
-    this.platform = Boolean(e.modifiers?.platform); // Cmd+click opens in VS Code
-    const i = rowAt(this.top, e.local_position.y, rows.length);
-    this.pressed = { i, row: rows[i], from: e.local_position, at: e.local_position, dragging: false, folder: null };
+    const m = e.modifiers ?? {};
+    const mods = { toggle: Boolean(m.platform || m.control), shift: Boolean(m.shift), alt: Boolean(m.alt) };
+    const i = rowAt(this.top, e.local_position.y, rows.length), r = rows[i];
+    const dragItems = r && this.sel.items.has(r.path) && this.sel.items.size > 1 ? topLevelRows(selectedRows(this.sel, rows)) : r ? [r] : [];
+    this.pressed = { i, row: r, items: dragItems, from: e.local_position, at: e.local_position, dragging: false, folder: null, mods };
   }
 
   pointerMove(e, rows, cx) {
@@ -512,31 +515,43 @@ export default class Files extends View {
     if (!p?.row || (!p.dragging && !dragStarted(p.from, e.local_position))) return;
     if (!p.dragging) { p.dragging = true; this.handle.focus(); }
     p.at = e.local_position;
-    p.folder = dragTarget(p.row, rows, rowAt(this.top, p.at.y, rows.length));
+    p.folder = dragTargetMany(p.items, rows, rowAt(this.top, p.at.y, rows.length));
     cx.notify();
   }
 
-  // A drag let go on a folder moves the row there (with Alt/Option, copies it); a press let go on the row it began on
+  // A drag let go on a folder moves the items there (with Alt/Option, copies them); a press let go on the row it began on
   // is a click.
   release(e, rows, cx) {
     const p = this.pressed;
     this.pressed = null; this.thumb = null;
     if (!p || p.out || !e.local_position) return cx.notify();
     const i = rowAt(this.top, e.local_position.y, rows.length);
-    if (!p.dragging) return i >= 0 && i === p.i ? this.click(rows[i], cx) : undefined;
-    const folder = dragTarget(p.row, rows, i), r = p.row;
+    if (!p.dragging) {
+      if (i >= 0 && i === p.i) return this.click(rows[i], rows, p.mods, cx);
+      if (i < 0 && !p.mods.toggle && !p.mods.shift) { this.sel = emptySel(); cx.notify(); }
+      return;
+    }
+    const folder = dragTargetMany(p.items, rows, i);
     if (folder !== null) this.place(folder, e.modifiers?.alt
-      ? (ops, dir) => ops.paste({ path: r.abs, dir: r.dir, cut: false, on: this.on }, dir)
-      : async (ops, dir) => { const to = await ops.moveInto(r.abs, dir); if (to && r.dir) this.forget(r.path); return to; }, cx);
+      ? async (ops, dir) => {
+          const out = [];
+          for (const r of p.items) { const to = await ops.paste({ path: r.abs, dir: r.dir, cut: false, on: this.on }, dir); if (to) out.push(to); }
+          return out;
+        }
+      : async (ops, dir) => {
+          const out = [];
+          for (const r of p.items) { const to = await ops.moveInto(r.abs, dir); if (to) { if (r.dir) this.forget(r.path); out.push(to); } }
+          return out;
+        }, cx);
     cx.notify();
   }
 
   // A file dragged out of the tree toward the panes: vscode-tabs' drag overlay takes it over (its drag.js props), a drop
   // on a pane asks OPEN_AT (split.js), the pointer back over the rows hands it back here (DRAG_BACK); an image may also
-  // drop on the panel's Image Viewer button (`image`: IMAGE_OPEN). Folders don't leave the tree: that cancels, as before.
+  // drop on the panel's Image Viewer button (`image`: IMAGE_OPEN). Folders and multi-item drags don't leave the tree.
   dragOut(cx) {
     const p = this.pressed, into = spaces().find(s => s.active)?.tabs.find(t => t.active)?.id;
-    if (!p?.dragging || p.row.dir || !this.root || !into || !this.rowsBounds) return this.cancelDrag(cx);
+    if (!p?.dragging || p.items.length !== 1 || p.row.dir || !this.root || !into || !this.rowsBounds) return this.cancelDrag(cx);
     p.out = Date.now(); p.folder = null;
     openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { drag: {
       source: { file: p.row.abs, on: this.on, folder: this.root }, request: OPEN_AT, into, title: p.row.name, back: this.rowsBounds, id: p.out,
@@ -575,43 +590,71 @@ export default class Files extends View {
     return copies;
   }
 
-  // A key while the tree holds the keyboard (keys.js): arrows move the selection, the rest are the right-click menu's
-  // items on the selected row (paste with nothing selected goes into the root). False for a key the tree doesn't use.
+  // A key while the tree holds the keyboard (keys.js): arrows move or extend the selection, the rest are the right-click
+  // menu's items on the selected row(s) (paste with nothing selected goes into the root). False for a key the tree doesn't use.
   treeKey(e, rows, cx) {
     const action = treeAction(e, keysOs(window()?.platform));
     if (!action) return false;
-    const i = rows.findIndex(r => r.path === this.selected), r = rows[i];
+    const picked = selectedRows(this.sel, rows);
+    const r = rows.find(x => x.path === this.sel.focus) ?? picked[0];
     if (["up", "down", "left", "right"].includes(action)) {
-      const to = step(rows, this.selected, action);
+      const to = step(rows, this.sel.focus, action);
       if (to?.toggle) this.toggle(to.toggle, cx);
       if (to?.select) {
-        this.selected = to.select;
+        this.sel = selectOne(to.select);
         this.top = scrollToShow(this.top, rows.findIndex(x => x.path === to.select), this.height);
         cx.notify();
       }
-    } else if (action === "open") { this.platform = false; if (r) this.click(r, cx); } // not a Cmd+click
-    else if (action === "openSide") { if (r && !r.dir) { this.active = r.path; this.open(r.path, cx, "right"); } } // Open to the Side
-    else if (r || action === "paste") {
-      explorerAction(action, { path: r?.abs ?? this.root, root: this.root, dir: r ? r.dir : true, on: this.on });
+    } else if (action === "extendUp" || action === "extendDown") {
+      this.sel = extendStep(this.sel, rows, action === "extendUp" ? "up" : "down");
+      const fi = rows.findIndex(x => x.path === this.sel.focus);
+      if (fi >= 0) this.top = scrollToShow(this.top, fi, this.height);
+      cx.notify();
+    } else if (action === "selectAll") {
+      this.sel = selectAll(this.sel, rows);
+      cx.notify();
+    } else if (action === "open") {
+      if (picked.length > 1) { for (const x of picked) if (!x.dir) this.open(x.path, cx); }
+      else if (r) this.click(r, rows, { toggle: false, shift: false }, cx);
+    } else if (action === "openSide") {
+      const files = picked.length ? picked.filter(x => !x.dir) : (r && !r.dir ? [r] : []);
+      for (const x of files) { this.active = x.path; this.open(x.path, cx, "right"); }
+    } else if (action === "rename") {
+      if (picked.length === 1) {
+        explorerAction(action, { path: picked[0].abs, root: this.root, dir: picked[0].dir, on: this.on });
+        cx.notify();
+      }
+    } else if (picked.length || r || action === "paste") {
+      const items = picked.length ? picked.map(x => ({ path: x.abs, dir: x.dir })) : undefined;
+      const target = picked[0] ?? r;
+      explorerAction(action, { path: target?.abs ?? this.root, root: this.root, dir: target ? target.dir : true, on: this.on, ...(items ? { items } : {}) });
       cx.notify();
     }
     return true;
   }
 
-  // A click selects the row and gives the tree the keyboard (treeKey), as VS Code's.
-  click(r, cx) {
+  // A click updates selection (Shift for range, Cmd/Ctrl to toggle) and gives the tree the keyboard (treeKey), as VS Code's.
+  click(r, rows, mods, cx) {
     if (!r) return;
-    this.selected = r.path;
+    if (mods?.shift) {
+      this.sel = selectRange(this.sel, rows, r.path, { add: mods.toggle });
+      this.handle.focus();
+      cx.notify();
+      return;
+    }
+    if (mods?.toggle) {
+      this.sel = toggleOne(this.sel, r.path);
+      this.handle.focus();
+      cx.notify();
+      return;
+    }
+    this.sel = selectOne(r.path);
     this.handle.focus();
     if (r.dir) return this.toggle(r.path, cx);
-    if (this.platform && !this.on) userExec("code", [r.abs]).catch(() => {});
-    else if (this.platform) openInCode(r.abs, this.on).catch(err => notify({ title: "Explorer", body: String(err?.message ?? err), level: "error" }));
-    else {
-      // Selected at once, as VS Code does, rather than once the editor tab shows and autoReveal() marks it.
-      this.active = r.path;
-      cx.notify();
-      this.open(r.path, cx);
-    }
+    // Selected at once, as VS Code does, rather than once the editor tab shows and autoReveal() marks it.
+    this.active = r.path;
+    cx.notify();
+    this.open(r.path, cx);
   }
 
   render(cx) {
@@ -654,6 +697,7 @@ export default class Files extends View {
       .child(v_flex().id("explorer-tree").flex_1().min_h(0).p(4).track_focus(this.handle)
         .on_key_down((e, cx) => {
           if (e.key === "escape" && this.pressed) { cx.stop_propagation(); this.cancelDrag(cx); }
+          else if (e.key === "escape" && this.sel.items.size > 1) { cx.stop_propagation(); this.sel = this.sel.focus ? selectOne(this.sel.focus) : emptySel(); cx.notify(); }
           else if (this.treeKey(e, rows, cx)) cx.stop_propagation();
         })
         // A press elsewhere takes the keyboard away: the selection is drawn unfocused then.
@@ -675,7 +719,9 @@ export default class Files extends View {
           .on_mouse_down("left", e => this.press(e, rows))
           .on_mouse_down("right", (e, cx) => {
             const r = e.local_position ? rows[rowAt(this.top, e.local_position.y, count)] : null;
-            if (r) this.menu(r.abs, r.dir, cx);
+            if (!r) return;
+            if (!this.sel.items.has(r.path)) { this.sel = selectOne(r.path); cx.notify(); }
+            this.menu(r.abs, r.dir, cx, selectedRows(this.sel, rows));
           })
           .on_mouse_move((e, cx) => this.pointerMove(e, rows, cx))
           .on_mouse_up("left", (e, cx) => this.release(e, rows, cx))
@@ -688,13 +734,13 @@ export default class Files extends View {
           .children(rows.slice(first, end).map((r, k) => this.row(r, t, first + k >= hiFrom && first + k < hiTo, keyboard).absolute().left(0).top((first + k) * ROW - top)))
           .when(over > 0 && height > 0, el => el.child(div().absolute().right(1).top((height - thumb) * top / over).w(6).h(thumb).rounded(3).bg(t.dim).opacity(0.45)
             .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.thumb = { y: e.position.y, top: this.top, ratio: over / (height - thumb) }; })))
-          // What is dragged, by the pointer: its icon and name.
+          // What is dragged, by the pointer: its icon and name (or count for multi-item drags).
           .when(Boolean(drag), el => {
             const icon = this.icon(drag.row.name, drag.row.dir, false);
             return el.child(h_flex().absolute().left(drag.at.x + 14).top(drag.at.y + 6).h(ROW).px(8).gap(5).items_center().rounded(4)
               .bg(t.popover).border_1().border_color(t.border).text_size(12)
               .child(icon ? image(`mods/vscode-explorer/icons/${icon}.svg`).w(16).h(16).flex_none() : div())
-              .child(drag.row.name));
+              .child(drag.items.length > 1 ? `${drag.items.length} items` : drag.row.name));
           })))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))));

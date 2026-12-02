@@ -3,6 +3,8 @@
 // A key is "<mods>-<key>" with cmd/ctrl/alt/shift; cmd is the platform key, so it is spelled only for macOS.
 const KEYS = {
   up: { all: ["up"] }, down: { all: ["down"] }, left: { all: ["left"] }, right: { all: ["right"] },
+  extendUp: { all: ["shift-up"] }, extendDown: { all: ["shift-down"] },
+  selectAll: { mac: ["cmd-a"], other: ["ctrl-a"] },
   open: { mac: ["space", "cmd-down"], other: ["space", "enter"] },
   openSide: { mac: ["cmd-enter"], other: ["ctrl-enter"] },
   rename: { mac: ["enter"], other: ["f2"] },

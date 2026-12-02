@@ -43,7 +43,7 @@ test("Open to the Side is Cmd+Enter on macOS, Ctrl+Enter elsewhere", () => {
 
 test("a key with extra modifiers, or one the tree doesn't use, is left alone", () => {
   assert.equal(treeAction(key("c", { platform: true, shift: true }), "mac"), null);
-  assert.equal(treeAction(key("down", { shift: true }), "mac"), null);
+  assert.equal(treeAction(key("down", { alt: true }), "mac"), null);
   assert.equal(treeAction(key("c", ctrl), "mac"), null, "Ctrl+C is not Copy on macOS");
   assert.equal(treeAction(key("a"), "mac"), null);
   assert.equal(treeAction(key("up"), "linux"), "up");
@@ -63,6 +63,15 @@ test("↑/↓ step through the shown rows and stop at the ends; from nothing the
   assert.deepEqual(step(rows, "README.md", "down"), { select: "README.md" });
   assert.deepEqual(step(rows, null, "down"), { select: "src" });
   assert.equal(step([], null, "down"), null);
+});
+
+test("shift+up/down extend selection and cmd/ctrl+a selects all", () => {
+  assert.equal(treeAction(key("up", { shift: true }), "mac"), "extendUp");
+  assert.equal(treeAction(key("down", { shift: true }), "win"), "extendDown");
+  assert.equal(treeAction(key("a", cmd), "mac"), "selectAll");
+  assert.equal(treeAction(key("a", ctrl), "win"), "selectAll");
+  assert.equal(treeAction(key("a", ctrl), "linux"), "selectAll");
+  assert.equal(treeAction(key("a", ctrl), "mac"), null);
 });
 
 test("→ opens a closed folder, then goes to its first child; ← closes an open folder, else goes up", () => {

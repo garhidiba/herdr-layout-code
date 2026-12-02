@@ -6,7 +6,7 @@ import { exec, hc, run, spaces, panes, terminals, machines, props, openOverlay, 
 import { createOpenTab, noteViewer } from "./launch.js";
 import { createWarmPool, TIMING } from "./warm.js";
 import { menuItems, menuHeight, openWith, spaceCommand, baseName, parentOf, relativeTo, nameProblem, vscodeRemoteArgs, isMarkdown, isImage, editorPaneOf, viewerPaneOf, wantsEditor,
-  tabMenuItems, moveRows, outRows, moveOf, closeArgs, fileTabs, splitArgs, clipboardCommand, revealCommand, withDetails, deleteTitle, extraLines, closesForDeleted, isWindowsPath, DETAILS } from "./paths.js";
+  tabMenuItems, moveRows, outRows, moveOf, closeArgs, fileTabs, splitArgs, clipboardCommand, revealCommand, withDetails, deleteTitle, topLevelItems, extraLines, closesForDeleted, isWindowsPath, DETAILS } from "./paths.js";
 import { createOps } from "./ops.js";
 import { createSplitOpen } from "./split.js";
 import { createRemote, createOpenFile, keysOs, ROOT, INSTALL_COMMAND, INSTALL_REQUEST } from "./remote.js";
@@ -93,8 +93,21 @@ export function openInImagePanel(file, on) {
   run("layout.show", { id: "image-panel" });
 }
 
-const entryRows = (t) => menuItems({ dir: t.dir, remote: !!t.on, canPaste: !!shared(CLIPBOARD), markdown: isMarkdown(t.path),
-  image: !t.dir && isImage(t.path), windows: isWindowsPath(t.path) });
+const targetsOf = (t) => (t.items?.length ? t.items : [{ path: t.path, dir: t.dir }]);
+
+const entryRows = (t) => {
+  const targets = targetsOf(t);
+  return menuItems({
+    dir: targets[0].dir,
+    remote: !!t.on,
+    canPaste: !!shared(CLIPBOARD),
+    markdown: targets.length === 1 && isMarkdown(targets[0].path),
+    image: targets.length === 1 && !targets[0].dir && isImage(targets[0].path),
+    windows: targets.some(x => isWindowsPath(x.path)),
+    count: targets.length,
+    hasDir: targets.some(x => x.dir),
+  });
+};
 // Opens the menu for an entry: { path (absolute), root, dir, on }.
 export function openMenu(target) {
   openOverlay({ mod: "vscode-explorer", kind: "popup", width: 270, height: menuHeight(entryRows(target)), props: { menu: target } });
@@ -107,18 +120,31 @@ const toast = (e) => notify({ title: "Explorer", body: String(e?.message ?? e), 
 // Download… (another machine's entry only, as the menu shows it): into ~/Downloads, said when it starts, where it went
 // when done, why when it failed (a toast each).
 export async function download(t) {
-  const name = t.path.split(/[\\/]/).pop();
-  notify({ title: "Explorer", body: `Downloading ${name} from ${t.on}…`, level: "info" });
+  const targets = targetsOf(t);
+  if (targets.length <= 1) {
+    const item = targets[0];
+    const name = item.path.split(/[\\/]/).pop();
+    notify({ title: "Explorer", body: `Downloading ${name} from ${t.on}…`, level: "info" });
+    try {
+      const out = await createOps(exec, t.on, hc).download(item.path, item.dir, `${home()}/Downloads`);
+      notify({ title: "Explorer", body: `Downloaded to ${out.replace(home(), "~")}`, level: "success" });
+    } catch (e) { toast(e); }
+    return;
+  }
+  notify({ title: "Explorer", body: `Downloading ${targets.length} items from ${t.on}…`, level: "info" });
   try {
-    const out = await createOps(exec, t.on, hc).download(t.path, t.dir, `${home()}/Downloads`);
-    notify({ title: "Explorer", body: `Downloaded to ${out.replace(home(), "~")}`, level: "success" });
+    const ops = createOps(exec, t.on, hc);
+    for (const item of targets) await ops.download(item.path, item.dir, `${home()}/Downloads`);
+    notify({ title: "Explorer", body: `Downloaded ${targets.length} items to ~/Downloads`, level: "success" });
   } catch (e) { toast(e); }
 }
 
 async function paste(folder, on) {
   const clip = shared(CLIPBOARD);
   if (!clip) return;
-  await createOps(exec, on).paste(clip, folder);
+  const ops = createOps(exec, on);
+  if (clip.items?.length > 1) await ops.pasteMany(clip, folder);
+  else await ops.paste(clip, folder);
   if (clip.cut) setShared(CLIPBOARD, null);
 }
 
@@ -137,6 +163,7 @@ export async function openInCode(path, on, dir = false) {
 // A menu item that needs no open tab, for an entry { path (absolute), root, dir, on }: the menu's pick and the tree's
 // keys (main.js, keys.js). Reveal in Finder is for this computer's files only, as the menu shows it.
 export function explorerAction(action, t) {
+  const targets = targetsOf(t);
   const folder = t.dir ? t.path : parentOf(t.path);
   const fail = (e) => e?.unreachable ? toast(e) : dialog({ kind: "error", text: String(e?.message ?? e) }, 150 + extraLines(String(e?.message ?? e), 50, 18));
   switch (action) {
@@ -144,16 +171,22 @@ export function explorerAction(action, t) {
     case "system": return exec("open", [t.path]).catch(fail);
     case "reveal": return t.on ? undefined : osRun(revealCommand(os(), t.path)).catch(fail);
     case "terminal": return run("terminal.open", { folder, place: "tab" });
-    case "download": return t.on ? setShared(DOWNLOAD, { path: t.path, dir: t.dir, on: t.on, at: Date.now() }) : undefined;
+    case "download": return t.on ? setShared(DOWNLOAD, { path: targets[0].path, dir: targets[0].dir, items: targets, on: t.on, at: Date.now() }) : undefined;
     case "space": return run(...spaceCommand(folder, t.on, spaces(), panes()));
-    case "cut": case "copy": return setShared(CLIPBOARD, { path: t.path, dir: t.dir, cut: action === "cut", on: t.on ?? null });
+    case "cut": case "copy": {
+      const items = topLevelItems(targets);
+      return setShared(CLIPBOARD, { items, path: items[0].path, dir: items[0].dir, cut: action === "cut", on: t.on ?? null });
+    }
     case "paste": return paste(folder, t.on).then(refresh, fail);
-    case "copyPath": return copyText(t.path);
-    case "copyRelative": return copyText(relativeTo(t.root, t.path));
+    case "copyPath": return copyText(targets.map(x => x.path).join("\n"));
+    case "copyRelative": return copyText(targets.map(x => relativeTo(t.root, x.path)).join("\n"));
     case "newFile": case "newFolder": return dialog({ kind: action, folder, root: t.root, on: t.on });
     // Room for the name-taken error under the field, which names the file.
     case "rename": return dialog({ kind: "rename", path: t.path, root: t.root, on: t.on }, 196 + extraLines(nameProblem(baseName(t.path), true), 56, 16, 2));
-    case "delete": return dialog({ kind: "delete", path: t.path, dir: t.dir, on: t.on }, 170 + extraLines(deleteTitle(t.path), 40, 20));
+    case "delete": {
+      const top = topLevelItems(targets);
+      return dialog({ kind: "delete", path: top[0].path, dir: top[0].dir, items: top, on: t.on }, 170 + extraLines(deleteTitle(top[0].path, top.length), 40, 20));
+    }
   }
 }
 
@@ -178,9 +211,18 @@ export class ExplorerMenu {
     const t = this.target;
     if (action === "openWith") { this.withList = true; this.at = -1; return cx.notify(); }
     // Closed once the tab is shown: closing first could end the wait. A second pick meanwhile is ignored.
+    const targets = targetsOf(t);
     const open = (how, place) => !this.opening && (this.opening = true) && cx.spawn(async cx => { try { await openFile(t.path, { on: t.on, how, folder: t.root, place }, cx); } finally { this.close(); } });
-    if (action === "open") return open("auto");
-    if (action === "openSide") return open("auto", "right");
+    const openMany = (place) => {
+      const files = targets.filter(x => !x.dir);
+      if (!files.length) return this.close();
+      return !this.opening && (this.opening = true) && cx.spawn(async cx => {
+        try { for (const f of files) await openFile(f.path, { on: t.on, how: "auto", folder: t.root, place }, cx); }
+        finally { this.close(); }
+      });
+    };
+    if (action === "open") return targets.length > 1 ? openMany() : open("auto");
+    if (action === "openSide") return targets.length > 1 ? openMany("right") : open("auto", "right");
     if (action === "preview") return open("viewer");
     if (action === "imagePanel") { this.close(); return openInImagePanel(t.path, t.on); }
     if (action === "editor" || action === "viewer") return open(action);
@@ -295,14 +337,17 @@ export class ExplorerDialog {
     const s = this.spec, ops = createOps(exec, s.on ?? null);
     if (s.kind === "delete") {
       // Gone already (a stale row): no error, submit() refreshes the tree; its tabs close all the same.
-      if (await ops.exists(s.path)) {
-        if (s.on) await ops.remove(s.path);
-        else {
-          const r = await sh(TRASH, s.path);
-          if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not move to Trash");
+      for (const item of targetsOf(s)) {
+        if (await ops.exists(item.path)) {
+          if (s.on) await ops.remove(item.path);
+          else {
+            const r = await sh(TRASH, item.path);
+            if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not move to Trash");
+          }
         }
+        closeDeleted(item.path, s.on ?? null);
       }
-      return closeDeleted(s.path, s.on ?? null);
+      return;
     }
     const name = this.input.value().trim();
     const folder = s.kind === "rename" ? parentOf(s.path) : s.folder, target = `${folder}/${name}`;
@@ -330,11 +375,12 @@ export class ExplorerDialog {
   }
 
   render(cx) {
-    const t = theme(), s = this.spec;
+    const t = theme(), s = this.spec, targets = s.kind === "delete" ? targetsOf(s) : [];
     const title = { newFile: "New File", newFolder: "New Folder", rename: "Rename", error: "Explorer" }[s.kind]
-      ?? deleteTitle(s.path);
+      ?? deleteTitle(targets[0].path, targets.length);
     const detail = s.kind === "delete" ? (s.on ? `On ${s.on} it goes to the Trash when trash or gio is installed there; otherwise it is deleted for good.`
-      : `You can restore this ${s.dir ? "folder" : "file"} from the Trash.`) : s.kind === "error" ? s.text : null;
+      : targets.length > 1 ? "You can restore these items from the Trash." : `You can restore this ${s.dir ? "folder" : "file"} from the Trash.`)
+      : s.kind === "error" ? s.text : null;
     const yes = s.kind === "delete" ? (s.on ? "Delete" : "Move to Trash") : s.kind === "error" ? "OK" : s.kind === "rename" ? "Rename" : "Create";
     const button = (id, label, primary, onClick) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)

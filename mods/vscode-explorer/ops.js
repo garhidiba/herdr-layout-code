@@ -127,6 +127,15 @@ export function createOps(exec, on = null, hc = null) {
       await must(clip.cut ? "mv" : "cp", [...(clip.cut ? ["-n"] : ["-R", "-n"]), src, `${folder}/${name}`], "Paste failed");
       return `${folder}/${name}`;
     },
+    async pasteMany(clip, folder) {
+      const items = clip.items?.length ? clip.items : [{ path: clip.path, dir: clip.dir }];
+      const out = [];
+      for (const item of items) {
+        const to = await this.paste({ ...item, cut: clip.cut, on: clip.on }, folder);
+        if (to) out.push(to);
+      }
+      return out;
+    },
     // A tree item dragged into `folder` keeps its name, as VS Code's move: never into itself, never over an entry of that
     // name (an error instead), nothing when it is there already. Answers where it went (null: nowhere).
     async moveInto(src, folder) {

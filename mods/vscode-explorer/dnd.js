@@ -39,6 +39,13 @@ export function dragTarget(src, rows, i) {
   return src.dir && within(folder, src.path) ? null : folder;
 }
 
+// Where `srcs` dragged together onto row `i` would go, or null when empty or any selected folder would land in or below itself.
+export function dragTargetMany(srcs, rows, i) {
+  if (!srcs?.length) return null;
+  const folder = dropFolder(rows, i);
+  return srcs.some(src => src.dir && within(folder, src.path)) ? null : folder;
+}
+
 // The rows highlighted for a drop into `folder`: the folder's row and everything shown below it, [start, end); the
 // whole tree for the root.
 export function targetRange(rows, folder) {

@@ -1,7 +1,7 @@
 // node --test mods/vscode-explorer/test/paths.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, extraLines, closesForDeleted, downloadAsked } from "../paths.js";
+import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, topLevelItems, extraLines, closesForDeleted, downloadAsked } from "../paths.js";
 
 test("a dialog grows by the lines a long file name wraps onto, and not for a short one", () => {
   assert.equal(deleteTitle("/p/Invoice-44K7PLUN-0001 copy 2.pdf"), "Are you sure you want to delete 'Invoice-44K7PLUN-0001 copy 2.pdf'?");
@@ -287,4 +287,24 @@ test("a Download… request runs once, on its own machine, while fresh", () => {
   assert.equal(downloadAsked(ask, undefined, null, 2000), false, "this computer's tree");
   assert.equal(downloadAsked(ask, undefined, "box", 6001), false, "older than 5s (a restart's leftover)");
   assert.equal(downloadAsked(null, undefined, "box", 2000), false);
+  assert.equal(downloadAsked({ items: [{ path: "/a/b", dir: false }], on: "box", at: 1000 }, undefined, "box", 2000), true);
+});
+
+test("multi-item menuItems, deleteTitle, and topLevelItems", () => {
+  const labels = (items) => items.filter(r => r !== "-").map(r => r[0]);
+  assert.deepEqual(labels(menuItems({ dir: false, remote: false, canPaste: true, count: 2, hasDir: false })), [
+    "Open", "Open to the Side", "Cut", "Copy", "Copy Path", "Copy Relative Path", "Delete",
+  ]);
+  assert.deepEqual(labels(menuItems({ dir: true, remote: false, canPaste: true, count: 2, hasDir: true })), [
+    "Cut", "Copy", "Copy Path", "Copy Relative Path", "Delete",
+  ]);
+  assert.deepEqual(labels(menuItems({ dir: false, remote: true, canPaste: false, count: 3, hasDir: false })), [
+    "Open", "Open to the Side", "Download…", "Cut", "Copy", "Copy Path", "Copy Relative Path", "Delete",
+  ]);
+  assert.ok(!labels(menuItems({ dir: true, remote: true, canPaste: false, windows: true, count: 2, hasDir: true })).includes("Download…"));
+  assert.equal(deleteTitle("/p/a.txt", 3), "Are you sure you want to delete the following 3 items?");
+  assert.deepEqual(
+    topLevelItems([{ path: "/r/dir", dir: true }, { path: "/r/dir/a.txt", dir: false }, { path: "/r/b.txt", dir: false }]).map(x => x.path),
+    ["/r/dir", "/r/b.txt"],
+  );
 });

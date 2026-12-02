@@ -109,6 +109,11 @@ test("a paste and a drop answer where each copy went, so the tree can show it", 
   writeFileSync(join(d, "a.txt"), "a");
   assert.deepEqual(await ops.drop([join(d, "a.txt"), join(d, "a.txt")], to), [join(to, "a.txt"), join(to, "a copy.txt")]);
   assert.equal(await ops.paste({ path: join(to, "a.txt"), dir: false, cut: true, on: null }, to), null, "cut into its own folder");
+  writeFileSync(join(d, "b.txt"), "b");
+  const copied = await ops.pasteMany({ items: [{ path: join(d, "a.txt"), dir: false }, { path: join(d, "b.txt"), dir: false }], cut: false, on: null }, to);
+  assert.deepEqual(copied, [join(to, "a copy 2.txt"), join(to, "b.txt")]);
+  const moved = await ops.pasteMany({ items: [{ path: join(to, "a.txt"), dir: false }, { path: join(d, "b.txt"), dir: false }], cut: true, on: null }, to);
+  assert.deepEqual(moved, [join(to, "b copy.txt")]);
   rmSync(d, { recursive: true });
 });
 

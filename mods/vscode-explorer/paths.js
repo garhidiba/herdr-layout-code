@@ -134,7 +134,7 @@ export function downloadName(name, n, dir = false) {
 
 // Whether a Download… request { path, dir, on, at } is this tree's to run: for its machine, not yet run (`doneAt`), and
 // under 5s old (shared values outlive a restart).
-export const downloadAsked = (ask, doneAt, on, now) => Boolean(ask?.path) && ask.at !== doneAt && now - ask.at <= 5000 && (ask.on ?? null) === on;
+export const downloadAsked = (ask, doneAt, on, now) => Boolean(ask?.path || ask?.items?.length) && ask.at !== doneAt && now - ask.at <= 5000 && (ask.on ?? null) === on;
 
 // First free name in a folder: the name itself, else its copy names (`nameOf`). `exists(name)` may be async.
 export async function freeName(name, exists, dir = false, nameOf = copyName) {
@@ -143,7 +143,14 @@ export async function freeName(name, exists, dir = false, nameOf = copyName) {
   throw new Error(`No free name for ${name}`);
 }
 
-export const deleteTitle = (path) => `Are you sure you want to delete '${baseName(path)}'?`;
+export const deleteTitle = (path, count = 1) => count > 1
+  ? `Are you sure you want to delete the following ${count} items?`
+  : `Are you sure you want to delete '${baseName(path)}'?`;
+
+export function topLevelItems(items) {
+  const dirs = items.filter(x => x.dir);
+  return items.filter(x => !dirs.some(d => x.path !== d.path && within(x.path, d.path)));
+}
 // The height `text` adds past its first `lines` lines when it wraps at about `perLine` characters, `lineH` px a line: a
 // dialog's size is fixed when it opens, so a long file name in it is measured up front.
 export const extraLines = (text, perLine, lineH, lines = 1) => Math.max(0, Math.ceil(text.length / perLine) - lines) * lineH;
@@ -160,7 +167,17 @@ export function nameProblem(name, taken) {
 // Context menu rows: [label, action, hint] or "-" for a separator. A remote entry has the same items but Reveal in
 // Finder: Finder only sees this computer, and Copy Path already gives the remote path. Markdown adds Open Preview.
 // Download… only for another machine's entry: a file, or a folder on a Unix machine (it comes as a tar).
-export function menuItems({ dir, remote, canPaste, markdown = false, image = false, windows = false }) {
+export function menuItems({ dir, remote, canPaste, markdown = false, image = false, windows = false, count = 1, hasDir = false }) {
+  if (count > 1) {
+    const groups = [
+      ...(hasDir ? [] : [[["Open", "open"], ["Open to the Side", "openSide", "⌘↵"]]]),
+      ...(remote && !(hasDir && windows) ? [[["Download…", "download"]]] : []),
+      [["Cut", "cut", "⌘X"], ["Copy", "copy", "⌘C"]],
+      [["Copy Path", "copyPath", "⌥⌘C"], ["Copy Relative Path", "copyRelative", "⇧⌥⌘C"]],
+      [["Delete", "delete", "⌘⌫"]],
+    ];
+    return groups.flatMap((g, i) => (i ? ["-", ...g] : g));
+  }
   const groups = [
     dir ? [["New File…", "newFile"], ["New Folder…", "newFolder"]]
       : [["Open", "open"], ["Open to the Side", "openSide", "⌘↵"], ...(markdown ? [["Open Preview", "preview"]] : []),
