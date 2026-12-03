@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { diagnose, formatDiagnostic, nextDiagnosticIndex } from "../diagnostics.js";
 
 test("returns empty array for valid JSON, JSONC, and JSONL", () => {
@@ -139,4 +140,13 @@ test("collects multiple diagnostics up to 20 and cycles with formatDiagnostic an
   assert.equal(f1.index, 1);
   assert.match(f1.label, /^✕ 2 \(2\/2\)  Ln 3, Col 4: x{71}…$/);
   assert.equal(nextDiagnosticIndex(multi, next), 0);
+});
+
+test("maps vscode-settings.json and vscode-keybindings.json to source.json.comments and allows comments", () => {
+  const index = JSON.parse(fs.readFileSync(new URL("../vscode/index.json", import.meta.url), "utf8"));
+  assert.equal(index.files["vscode-settings.json"], "source.json.comments");
+  assert.equal(index.files["vscode-keybindings.json"], "source.json.comments");
+
+  const sample = '{\n  // editor settings\n  "editor.tabSize": 2,\n  /* trailing comma allowed in jsonc */\n}\n';
+  assert.deepEqual(diagnose(sample, index.files["vscode-settings.json"]), []);
 });

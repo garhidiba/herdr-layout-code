@@ -36,7 +36,7 @@ const SERVERS = {
     install: [["rustup", "rustup component add rust-analyzer"], ["brew", "brew install rust-analyzer"]] },
   clangd: { label: "clangd", command: bin("clangd", [], ["/usr/bin"]), languageId: byExt({ c: "c", h: "c", m: "objective-c", mm: "objective-cpp", cu: "cuda-cpp" }, "cpp") },
   swift: { label: "sourcekit-lsp", command: bin("sourcekit-lsp", [], ["/usr/bin"]), languageId: () => "swift" },
-  json: { label: "JSON language server", command: vscodeServer("json", "jsonServerMain.js"), languageId: byExt({ jsonc: "jsonc" }, "json"), init: { provideFormatter: true }, install: LANGSERVERS },
+  json: { label: "JSON language server", command: vscodeServer("json", "jsonServerMain.js"), languageId: (file, scope) => scope === "source.json.comments" || path.extname(file).toLowerCase() === ".jsonc" ? "jsonc" : "json", init: { provideFormatter: true }, install: LANGSERVERS },
   css: { label: "CSS language server", command: vscodeServer("css", "cssServerMain.js"), languageId: byExt({ scss: "scss", less: "less" }, "css"), init: { provideFormatter: true }, install: LANGSERVERS },
   html: { label: "HTML language server", command: vscodeServer("html", "htmlServerMain.js"), languageId: () => "html", init: { provideFormatter: true, embeddedLanguages: { css: true, javascript: true } }, install: LANGSERVERS },
   yaml: { label: "YAML language server", command: bin("yaml-language-server", ["--stdio"]), languageId: () => "yaml",
@@ -137,14 +137,14 @@ class Session {
   async run(op, method, ctx, ...rest) {
     const p = this.provider(op);
     if (!p) throw new Error(`No ${op} provider for ${ctx.language}.`);
-    await p.sync(ctx.file, ctx.lines.join("\n"));
+    await p.sync(ctx.file, ctx.lines.join("\n"), this.scope);
     return p[method](ctx, ...rest);
   }
   // Tells a running server about a file's new text (after edits written outside it); text null = read it from disk.
   touch(file, text) {
     const s = this.kind && pool.get(`${this.kind}:${this.root}`);
     if (!s || s instanceof Error || s.dead) return;
-    try { s.sync(file, text ?? fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n").replace(/\n$/, ""))?.catch?.(() => {}); } catch {}
+    try { s.sync(file, text ?? fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n").replace(/\n$/, ""), this.scope)?.catch?.(() => {}); } catch {}
   }
   // Go to Symbol / breadcrumbs: { source (the provider's label), items } from the server when it has them, else (or when
   // it fails) the regex outline.
@@ -152,7 +152,7 @@ class Session {
   async symbols(ctx) {
     const s = this.kind ? startServer(this.kind, this.file, this.root) : null;
     if (s) {
-      try { await s.sync(ctx.file, ctx.lines.join("\n")); if (s.can("symbols")) return { source: s.label, items: await s.symbols(ctx) }; } catch {}
+      try { await s.sync(ctx.file, ctx.lines.join("\n"), this.scope); if (s.can("symbols")) return { source: s.label, items: await s.symbols(ctx) }; } catch {}
     }
     return { source: this.fallback.label, items: await this.fallback.symbols(ctx) };
   }
@@ -162,7 +162,7 @@ class Session {
   async background(op, method, ctx) {
     const s = this.live(op);
     if (!s) return null;
-    await s.sync(ctx.file, ctx.lines.join("\n"));
+    await s.sync(ctx.file, ctx.lines.join("\n"), this.scope);
     return s[method](ctx);
   }
   // What the running server last reported for this file (nothing without one).

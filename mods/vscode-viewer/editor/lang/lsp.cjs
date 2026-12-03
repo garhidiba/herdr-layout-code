@@ -111,13 +111,13 @@ class Lsp {
     this.child.write(frame({ jsonrpc: "2.0", id: m.id, result }));
   }
 
-  async sync(file, text) {
+  async sync(file, text, scope) {
     await this.ready;
     const d = this.docs.get(file);
     if (d?.text === text) return;
     if (!d) {
       this.docs.set(file, { version: 1, text });
-      this.notify("textDocument/didOpen", { textDocument: { uri: uri(file), languageId: this.spec.languageId(file), version: 1, text } });
+      this.notify("textDocument/didOpen", { textDocument: { uri: uri(file), languageId: this.spec.languageId(file, scope), version: 1, text } });
     } else {
       d.version++; d.text = text;
       this.notify("textDocument/didChange", { textDocument: { uri: uri(file), version: d.version }, contentChanges: [{ text }] });

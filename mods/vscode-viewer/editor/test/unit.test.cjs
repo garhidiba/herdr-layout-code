@@ -2114,3 +2114,11 @@ test("a file changed on disk while another one shows is reloaded on switching ba
   assert.equal(await ed.open(file), true);
   assert.deepEqual(ed.lines, ["first, changed"]);
 });
+
+test("SERVERS.json.languageId treats source.json.comments and .jsonc as jsonc", () => {
+  const { SERVERS } = require("../lang/index.cjs");
+  assert.equal(SERVERS.json.languageId("/path/vscode-settings.json", "source.json.comments"), "jsonc");
+  assert.equal(SERVERS.json.languageId("/path/settings.json", "source.json.comments"), "jsonc");
+  assert.equal(SERVERS.json.languageId("/path/data.json", "source.json"), "json");
+  assert.equal(SERVERS.json.languageId("/path/foo.jsonc", "source.json"), "jsonc");
+});
