@@ -20,6 +20,7 @@ import { ownPane, closeOwnArgs } from "./pane.js";
 import { htmlToMarkdown } from "./html.js";
 import { csvRows, sheetOf, delimiterOf, editCells, rowChunks, reshape } from "./csv.js";
 import { SheetGrid } from "./sheet.js";
+import { diagnose, formatDiagnostic, nextDiagnosticIndex } from "./diagnostics.js";
 // Herdr starts with PATH=/usr/bin:/bin, so Homebrew/user tools (node, code, codex, trash) are looked up here too.
 const userExec = (cmd, args, opts) => exec("sh", ["-c", 'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec "$0" "$@"', cmd, ...args], opts);
 
@@ -142,6 +143,7 @@ export default class Viewer extends View {
     if (this.kind === "csv") this.grid = new SheetGrid(cx, { commit: (edits, cx) => this.editSheet(edits, cx),
       reshape: (op, cx) => this.reshapeSheet(op, cx), undo: (cx) => this.undoSheet(false, cx), redo: (cx) => this.undoSheet(true, cx) });
     this.autoSave = { mode: "off", delay: 1 }; this.autoToken = 0; this.hadFocus = false; this.restore = null; this.pane = null; this.missing = 0;
+    this.scope = null; this.diagnostics = []; this.diagIndex = 0; this.diagToken = 0;
     this.load(cx);
     // Every 3 s; a local markdown preview every second, so it follows the terminal editor's saves.
     let tick = 0;
@@ -234,12 +236,41 @@ export default class Viewer extends View {
     cx.timer.after(this.autoSave.delay * 1000, cx => { if (token === this.autoToken && !this.conflict) this.save(cx); });
   }
 
+  refreshDiagnostics(value) {
+    this.diagnostics = this.scope && typeof value === "string" ? diagnose(value, this.scope) : [];
+    if (this.diagIndex >= this.diagnostics.length) this.diagIndex = 0;
+  }
+  scheduleDiagnostics(cx) {
+    if (!this.scope || !this.code) return;
+    const token = ++this.diagToken;
+    cx.timer.after(250, cx => {
+      if (token !== this.diagToken || !this.code) return;
+      this.refreshDiagnostics(this.code.value());
+      cx.notify();
+    });
+  }
+  jumpToDiagnostic(cx) {
+    if (!this.code || !this.diagnostics.length) return;
+    const d = this.diagnostics[this.diagIndex] ?? this.diagnostics[0];
+    if (this.preview) this.preview = false;
+    this.code.set_selected_range({ start: d.start, end: d.end });
+    this.code.focus();
+    this.diagIndex = nextDiagnosticIndex(this.diagnostics, this.diagIndex);
+    cx.notify();
+  }
+
   build(value) {
     this.code?.release();
     const name = this.file.split("/").pop();
     this.code = EditorState.new({ language: lookup(name, this.table) ?? "text", value, font_size: 13,
       soft_wrap: this.wrap, syntax: { ...ONE_DARK, ...(this.palette ?? {}) } });
-    this.code.on("change", (_e, cx) => { this.dirty = this.code.value() !== this.text; this.scheduleAutoSave(cx); cx.notify(); });
+    this.refreshDiagnostics(value);
+    this.code.on("change", (_e, cx) => {
+      this.dirty = this.code.value() !== this.text;
+      this.scheduleAutoSave(cx);
+      this.scheduleDiagnostics(cx);
+      cx.notify();
+    });
   }
 
   // Untouched buffers follow the disk; edited ones only flag a conflict.
@@ -252,6 +283,7 @@ export default class Viewer extends View {
           this.palette = (await palettesReady())[extOf(this.file.split("/").pop())];
           this.icon = fileIcon(this.file.split("/").pop(), await tableReady("../vscode-explorer/icons.json"));
           const scope = lookup(this.file.split("/").pop(), await tableReady("vscode/index.json"));
+          this.scope = scope;
           this.language = scope ? NAMES[scope] ?? scope.replace(/^(source|text)\./, "") : "Plain Text";
         }
         if (this.kind === "image" || this.kind === "video") return await this.loadPreview(cx);
@@ -494,6 +526,7 @@ export default class Viewer extends View {
   render(cx) {
     if (this.imageView) return this.imageView.render(cx);
     const t = theme(), text = this.kind !== "image" && this.kind !== "video", zoomed = this.zoomed(), parts = (this.file ?? "").split("/").filter(Boolean), name = parts[parts.length - 1] ?? "";
+    const diag = text ? formatDiagnostic(this.diagnostics, this.diagIndex) : null;
     // Ghost buttons like VS Code's editor actions: no fill until hovered or active.
     const button = (id, label, onClick, on = false) => div().id(id).px(7).h(22).flex().items_center().rounded(4).cursor_pointer().text_size(11.5)
       .text_color(on ? t.foreground : t.muted).when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(label);
@@ -542,6 +575,7 @@ export default class Viewer extends View {
         .child(div().child(text ? this.language : IMAGES[extOf(this.file)] ?? VIDEOS[extOf(this.file)]))
         .when(Boolean(this.on), el => el.child(div().child(`On ${this.on}`)))
         .when(text && this.autoSave.mode !== "off", el => el.child(div().child(this.autoSave.mode === "afterDelay" ? `Auto Save: after ${this.autoSave.delay}s` : "Auto Save: on focus change")))
+        .when(Boolean(diag), el => el.child(div().id("diagnostic").min_w(0).max_w(480).overflow_hidden().px(6).h(18).flex().items_center().rounded(3).cursor_pointer().text_color("#e06c75").hover(s => s.bg(t.hover)).on_click((_e, cx) => this.jumpToDiagnostic(cx)).child(diag.label)))
         .child(div().flex_1())
         .when(Boolean(this.img), el => el.when(Boolean(this.img.dims), el => el.child(div().child(`${this.img.dims.width} × ${this.img.dims.height}`))).child(div().child(sizeText(this.img.size))))
         .when(Boolean(this.facts), el => el.child(div().child(`${this.facts.lines.toLocaleString()} lines`)).child(div().child(this.facts.indent)).child(div().child("UTF-8")).child(div().child(this.facts.eol))));
