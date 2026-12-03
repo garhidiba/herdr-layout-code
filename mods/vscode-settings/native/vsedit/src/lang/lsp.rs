@@ -211,7 +211,7 @@ pub struct Lsp {
     pub child: Arc<Child>,
     pub label: String,
     root: PathBuf,
-    language_id: fn(&Path) -> String,
+    language_id: fn(&Path, Option<&str>) -> String,
     /// file -> (version, text) the server has
     docs: Mutex<HashMap<PathBuf, (i64, String)>>,
     /// None until initialize answered: every op is assumed available until then.
@@ -347,7 +347,7 @@ impl Lsp {
         self.child.write(&frame(&json!({ "jsonrpc": "2.0", "id": m["id"], "result": result })));
     }
 
-    pub fn sync(&self, file: &Path, text: &str) -> Result<(), String> {
+    pub fn sync(&self, file: &Path, text: &str, scope: Option<&str>) -> Result<(), String> {
         self.wait_ready()?;
         let mut docs = self.docs.lock().unwrap();
         match docs.get_mut(file) {
@@ -359,7 +359,7 @@ impl Lsp {
             }
             None => {
                 docs.insert(file.to_path_buf(), (1, text.to_string()));
-                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri(file), "languageId": (self.language_id)(file), "version": 1, "text": text } }));
+                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri(file), "languageId": (self.language_id)(file, scope), "version": 1, "text": text } }));
             }
         }
         Ok(())

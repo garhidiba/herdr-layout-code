@@ -154,12 +154,16 @@ fn ext(file: &Path) -> String {
     file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+fn json_language_id(file: &Path, scope: Option<&str>) -> String {
+    if scope == Some("source.json.comments") || ext(file) == "jsonc" { "jsonc".into() } else { "json".into() }
+}
+
 /// An LSP server's launch: (label, command, args, languageId of a file, initializationOptions).
 pub struct Spec {
     pub label: &'static str,
     pub cmd: PathBuf,
     pub args: Vec<String>,
-    pub language_id: fn(&Path) -> String,
+    pub language_id: fn(&Path, Option<&str>) -> String,
     pub init: Value,
 }
 
@@ -181,11 +185,11 @@ fn spec_of(kind: &str) -> Option<Spec> {
     let spec = |label, (cmd, args): (PathBuf, Vec<String>), language_id, init| Some(Spec { label, cmd, args, language_id, init });
     let fmt = serde_json::json!({ "provideFormatter": true });
     match kind {
-        "rust" => spec("rust-analyzer", (bin("rust-analyzer", home.join(".cargo/bin"))?, vec![]), |_| "rust".into(), Value::Null),
+        "rust" => spec("rust-analyzer", (bin("rust-analyzer", home.join(".cargo/bin"))?, vec![]), |_, _| "rust".into(), Value::Null),
         "clangd" => spec(
             "clangd",
             (bin("clangd", "/usr/bin".into())?, vec![]),
-            |f| match ext(f).as_str() {
+            |f, _| match ext(f).as_str() {
                 "c" | "h" => "c",
                 "m" => "objective-c",
                 "mm" => "objective-cpp",
@@ -195,17 +199,17 @@ fn spec_of(kind: &str) -> Option<Spec> {
             .into(),
             Value::Null,
         ),
-        "swift" => spec("sourcekit-lsp", (bin("sourcekit-lsp", "/usr/bin".into())?, vec![]), |_| "swift".into(), Value::Null),
-        "json" => spec("JSON language server", vscode("json", "jsonServerMain.js")?, |f| if ext(f) == "jsonc" { "jsonc".into() } else { "json".into() }, fmt),
-        "css" => spec("CSS language server", vscode("css", "cssServerMain.js")?, |f| match ext(f).as_str() { "scss" => "scss".into(), "less" => "less".into(), _ => "css".into() }, fmt),
-        "html" => spec("HTML language server", vscode("html", "htmlServerMain.js")?, |_| "html".into(), serde_json::json!({ "provideFormatter": true, "embeddedLanguages": { "css": true, "javascript": true } })),
-        "yaml" => spec("YAML language server", on_path("yaml-language-server", &["--stdio"])?, |_| "yaml".into(), Value::Null),
-        "toml" => spec("Taplo", on_path("taplo", &["lsp", "stdio"])?, |_| "toml".into(), Value::Null),
-        "python" => spec("Python language server", on_path("basedpyright-langserver", &["--stdio"]).or_else(|| on_path("pyright-langserver", &["--stdio"]))?, |_| "python".into(), Value::Null),
-        "shell" => spec("Bash language server", on_path("bash-language-server", &["start"])?, |_| "shellscript".into(), Value::Null),
-        "go" => spec("gopls", (bin("gopls", home.join("go/bin"))?, vec![]), |_| "go".into(), Value::Null),
-        "dockerfile" => spec("Dockerfile language server", on_path("docker-langserver", &["--stdio"])?, |_| "dockerfile".into(), Value::Null),
-        "markdown" => spec("Marksman", on_path("marksman", &["server"])?, |_| "markdown".into(), Value::Null),
+        "swift" => spec("sourcekit-lsp", (bin("sourcekit-lsp", "/usr/bin".into())?, vec![]), |_, _| "swift".into(), Value::Null),
+        "json" => spec("JSON language server", vscode("json", "jsonServerMain.js")?, json_language_id, fmt),
+        "css" => spec("CSS language server", vscode("css", "cssServerMain.js")?, |f, _| match ext(f).as_str() { "scss" => "scss".into(), "less" => "less".into(), _ => "css".into() }, fmt),
+        "html" => spec("HTML language server", vscode("html", "htmlServerMain.js")?, |_, _| "html".into(), serde_json::json!({ "provideFormatter": true, "embeddedLanguages": { "css": true, "javascript": true } })),
+        "yaml" => spec("YAML language server", on_path("yaml-language-server", &["--stdio"])?, |_, _| "yaml".into(), Value::Null),
+        "toml" => spec("Taplo", on_path("taplo", &["lsp", "stdio"])?, |_, _| "toml".into(), Value::Null),
+        "python" => spec("Python language server", on_path("basedpyright-langserver", &["--stdio"]).or_else(|| on_path("pyright-langserver", &["--stdio"]))?, |_, _| "python".into(), Value::Null),
+        "shell" => spec("Bash language server", on_path("bash-language-server", &["start"])?, |_, _| "shellscript".into(), Value::Null),
+        "go" => spec("gopls", (bin("gopls", home.join("go/bin"))?, vec![]), |_, _| "go".into(), Value::Null),
+        "dockerfile" => spec("Dockerfile language server", on_path("docker-langserver", &["--stdio"])?, |_, _| "dockerfile".into(), Value::Null),
+        "markdown" => spec("Marksman", on_path("marksman", &["server"])?, |_, _| "markdown".into(), Value::Null),
         _ => None,
     }
 }
@@ -326,13 +330,13 @@ impl Server {
             Server::Lsp(s) => s.label.clone(),
         }
     }
-    pub fn sync(&self, file: &Path, text: &str) -> Result<(), String> {
+    pub fn sync(&self, file: &Path, text: &str, scope: Option<&str>) -> Result<(), String> {
         match self {
             Server::Ts(s) => {
                 s.sync(file, text);
                 Ok(())
             }
-            Server::Lsp(s) => s.sync(file, text),
+            Server::Lsp(s) => s.sync(file, text, scope),
         }
     }
     fn diagnostics(&self, file: &Path) -> Option<Arc<Vec<Diag>>> {
@@ -468,6 +472,7 @@ pub use tsserver::TsServer as Ts;
 pub struct Session {
     pub file: PathBuf,
     kind: Option<&'static str>,
+    scope: Option<String>,
     root: PathBuf,
     fallback: Arc<Fallback>,
 }
@@ -490,7 +495,7 @@ impl Session {
                 }
             }
         }
-        Session { file: file.to_path_buf(), kind, fallback: Arc::new(Fallback::new(file, scope, &root)), root }
+        Session { file: file.to_path_buf(), kind, scope: scope.map(str::to_string), fallback: Arc::new(Fallback::new(file, scope, &root)), root }
     }
     /// Without starting anything: does some provider offer `op`?
     pub fn can(&self, op: &str) -> bool {
@@ -521,7 +526,7 @@ impl Session {
     fn synced(&self, op: &str, ctx: &Ctx) -> Result<Provider, String> {
         let p = self.provider(op).ok_or_else(|| format!("No {op} provider for {}.", ctx.language))?;
         if let Provider::Server(s) = &p {
-            s.sync(&ctx.file, &ctx.text())?;
+            s.sync(&ctx.file, &ctx.text(), self.scope.as_deref())?;
         }
         Ok(p)
     }
@@ -614,7 +619,7 @@ impl Session {
     /// current text and so keeps its diagnostics current), else the regex outline.
     pub fn symbols(&self, ctx: &Ctx) -> (String, Vec<Symbol>) {
         if let Some(s) = self.server() {
-            if s.sync(&ctx.file, &ctx.text()).is_ok() && s.can("symbols") {
+            if s.sync(&ctx.file, &ctx.text(), self.scope.as_deref()).is_ok() && s.can("symbols") {
                 let r = match &s {
                     Server::Ts(t) => t.symbols(ctx),
                     Server::Lsp(l) => l.symbols(ctx),
@@ -630,7 +635,7 @@ impl Session {
     /// server's legend. None when the server has none.
     pub fn semantic_tokens(&self, ctx: &Ctx) -> Option<semantic::Tokens> {
         let s = self.live()?;
-        s.sync(&ctx.file, &ctx.text()).ok()?;
+        s.sync(&ctx.file, &ctx.text(), self.scope.as_deref()).ok()?;
         match s {
             Server::Ts(t) => t.semantic_tokens(ctx),
             Server::Lsp(l) => l.semantic_tokens(ctx),
@@ -647,7 +652,7 @@ impl Session {
     /// documentHighlight from the running server (nothing is started); None without one.
     pub fn references_at(&self, ctx: &Ctx) -> Option<Result<Vec<Reference>, String>> {
         let s = self.live().filter(|s| s.can("documentHighlight"))?;
-        Some(s.sync(&ctx.file, &ctx.text()).and_then(|_| match s {
+        Some(s.sync(&ctx.file, &ctx.text(), self.scope.as_deref()).and_then(|_| match s {
             Server::Ts(t) => t.highlights(ctx),
             Server::Lsp(l) => l.highlights(ctx),
         }))
@@ -655,7 +660,7 @@ impl Session {
     /// CodeLens from the running server (nothing is started); None without one.
     pub fn lenses(&self, ctx: &Ctx) -> Option<Result<Vec<Lens>, String>> {
         let s = self.live().filter(|s| s.can("codeLens"))?;
-        Some(s.sync(&ctx.file, &ctx.text()).and_then(|_| match s {
+        Some(s.sync(&ctx.file, &ctx.text(), self.scope.as_deref()).and_then(|_| match s {
             Server::Ts(t) => t.lenses(ctx),
             Server::Lsp(l) => l.lenses(ctx),
         }))
@@ -676,7 +681,7 @@ impl Session {
             Some(t.strip_suffix('\n').map(str::to_string).unwrap_or(t))
         });
         if let Some(t) = text {
-            let _ = s.sync(file, &t);
+            let _ = s.sync(file, &t, self.scope.as_deref());
         }
     }
     pub fn saved(&self, file: &Path) {
@@ -727,7 +732,7 @@ mod tests {
             std::fs::write(&file, "x\n").unwrap();
             let s = Session::new(&file, Some(scope));
             assert_eq!(s.install_hint(), None, "{name}: an install offered for a server that is there");
-            s.server().expect(name).sync(&file, "x").unwrap();
+            s.server().expect(name).sync(&file, "x", Some(scope)).unwrap();
             let end = Instant::now() + Duration::from_secs(5);
             while s.diagnostics().is_none_or(|d| d.is_empty()) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
@@ -749,5 +754,13 @@ mod tests {
         assert_eq!(install_hint("markdown", &brew_only), hint("markdown", "Marksman", "brew install marksman"));
         assert_eq!(install_hint("dockerfile", &brew_only), None, "npm alone installs it");
         assert_eq!(install_hint("clangd", &|_| true), None, "no installer for a system server");
+    }
+
+    #[test]
+    fn json_language_id_uses_jsonc_for_comments_scope_and_jsonc_extension() {
+        assert_eq!(json_language_id(Path::new("/tmp/vscode-settings.json"), Some("source.json.comments")), "jsonc");
+        assert_eq!(json_language_id(Path::new("/tmp/settings.json"), Some("source.json.comments")), "jsonc");
+        assert_eq!(json_language_id(Path::new("/tmp/data.json"), Some("source.json")), "json");
+        assert_eq!(json_language_id(Path::new("/tmp/foo.jsonc"), None), "jsonc");
     }
 }
