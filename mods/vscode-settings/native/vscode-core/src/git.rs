@@ -192,10 +192,17 @@ fn parse_refs(d: &str) -> Vec<Ref> {
         .collect()
 }
 
+fn is_hex_sha(s: &str) -> bool {
+    (4..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// `git log --topo-order --date-order -n <n>` of HEAD (and `upstream`), parsed.
 pub fn log(repo: &str, upstream: Option<&str>, n: usize) -> Result<Vec<Commit>, String> {
+    if upstream.is_some_and(|u| u.starts_with('-')) {
+        return Err("Invalid upstream ref".into());
+    }
     let n = n.to_string();
-    let mut args = vec!["log", "--topo-order", "--date-order", "-n", n.as_str(), LOG_FORMAT, "HEAD"];
+    let mut args = vec!["log", "--topo-order", "--date-order", "-n", n.as_str(), LOG_FORMAT, "--end-of-options", "HEAD"];
     args.extend(upstream);
     args.push("--");
     let out = git(repo, &args).ok_or_else(|| format!("Cannot run git in {repo}"))?;
@@ -207,7 +214,11 @@ pub fn log(repo: &str, upstream: Option<&str>, n: usize) -> Result<Vec<Commit>, 
 
 /// A commit's changed files against its first parent.
 pub fn commit_files(repo: &str, hash: &str) -> Result<Vec<File>, String> {
-    let out = git(repo, &["show", "--name-status", "-z", "--format=", "-M", "-m", "--first-parent", hash]).ok_or_else(|| format!("Cannot run git in {repo}"))?;
+    if hash.starts_with('-') || !is_hex_sha(hash) {
+        return Err(format!("Invalid commit hash: {hash}"));
+    }
+    let out = git(repo, &["show", "--name-status", "-z", "--format=", "-M", "-m", "--first-parent", "--end-of-options", hash, "--"])
+        .ok_or_else(|| format!("Cannot run git in {repo}"))?;
     if !out.ok {
         return Err(out.stderr.trim().to_string());
     }
@@ -266,5 +277,20 @@ mod tests {
         ]);
         assert!(log[1].parents.is_empty() && log[1].refs.is_empty());
         assert_eq!(log[1].date, "1 year ago");
+    }
+
+    #[test]
+    fn log_and_commit_files_reject_option_injection_and_non_sha_hashes() {
+        assert!(log(".", Some("--output=/tmp/pwn"), 1).is_err());
+        assert!(log(".", Some("-n1"), 1).is_err());
+        assert!(commit_files(".", "--output=/tmp/pwn").is_err());
+        assert!(commit_files(".", "HEAD").is_err());
+        assert!(commit_files(".", "abc").is_err());
+        assert!(commit_files(".", "zzzz").is_err());
+        assert!(is_hex_sha("85dd78e2"));
+        assert!(is_hex_sha("85dd78e21161d74112e52449e623d7b18edaf8d1"));
+        let commits = log(".", None, 1).unwrap();
+        assert_eq!(commits.len(), 1);
+        assert!(commit_files(".", &commits[0].hash).is_ok());
     }
 }
