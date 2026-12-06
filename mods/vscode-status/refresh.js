@@ -7,7 +7,7 @@ export const MAX_REFRESH_MINUTES = 60;
 const loose = (s) => JSON.parse(
   s.replace(/^\uFEFF/, "")
     .replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "")
-    .replace(/,(\s*[}\]])/g, "$1")
+    .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (m, str, tail) => str ?? tail)
 );
 
 function parseObj(text) {

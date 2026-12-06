@@ -5,11 +5,13 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, exec, readTextFile, appHome, nextCommand, openOverlay, notify } from "herdr";
 // Herdr starts with PATH=/usr/bin:/bin, so Homebrew/user tools (node, code, codex, trash) are looked up here too.
-const CLAUDE_API = 'tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null | /usr/bin/python3 -c "import sys,json;print(json.load(sys.stdin)[\\"claudeAiOauth\\"][\\"accessToken\\"])" 2>/dev/null); [ -n "$tok" ] && curl -s -m 10 -H "Authorization: Bearer $tok" -H "anthropic-beta: oauth-2025-04-20" https://api.anthropic.com/api/oauth/usage';
+const CLAUDE_API =
+  'security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null | ' +
+  `/usr/bin/python3 -c 'import sys,json,urllib.request; tok=json.load(sys.stdin).get("claudeAiOauth",{}).get("accessToken"); tok and sys.stdout.write(urllib.request.urlopen(urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={"Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20"}), timeout=10).read().decode())' 2>/dev/null`;
 const userExec = (cmd, args, opts) => exec("sh", ["-c", 'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; exec "$0" "$@"', cmd, ...args], opts);
 
 // Newest Codex rollout log that has a rate_limits event (local file, no network or token).
-const CODEX_SCRIPT = 'for f in $(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -8); do l=$(grep \'"rate_limits"\' "$f" | tail -1); [ -n "$l" ] && { echo "$l"; break; }; done';
+const CODEX_SCRIPT = 'ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -8 | while IFS= read -r f; do l=$(grep -- \'"rate_limits"\' "$f" 2>/dev/null | tail -1); [ -n "$l" ] && { printf "%s\\n" "$l"; break; }; done';
 
 // A window whose reset time has passed is back to 0%.
 const pad = (n) => String(n).padStart(2, "0");
