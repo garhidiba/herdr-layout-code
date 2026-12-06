@@ -57,7 +57,7 @@ function optional(key) {
 const NUMBERS = { "files.autoSaveDelay": [0.1, 3600, false], "editor.tabSize": [1, 16, true], "editor.wordWrapColumn": [1, 500, true], "statusBar.usageRefreshMinutes": [1, 60, true] }; // [min, max, integer]
 
 // VS Code settings files allow comments and trailing commas (same rule as the editor's highlight.cjs `loose`).
-export const loose = (s) => JSON.parse(s.replace(/^﻿/, "").replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "").replace(/,(\s*[}\]])/g, "$1"));
+export const loose = (s) => JSON.parse(s.replace(/^\uFEFF/, "").replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "").replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (m, str, tail) => str ?? tail));
 
 // File text -> raw object. Missing/empty file -> {}; text that isn't a JSON object throws (never overwrite it).
 export function parse(text) {

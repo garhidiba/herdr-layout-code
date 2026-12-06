@@ -11,13 +11,20 @@ ensure_rust() {
     say "rustup has no Rust toolchain yet: installing stable (first time)"
     rustup default stable || fail "rustup could not install the stable toolchain (offline?); then build again (Settings: Build Rust core)."
   else
-    if command -v curl >/dev/null 2>&1; then get="curl --proto =https --tlsv1.2 -sSf"
-    elif command -v wget >/dev/null 2>&1; then get="wget -qO-"
-    else fail "Rust is not installed and there is no curl or wget to get it: install Rust from https://rustup.rs, then build again (Settings: Build Rust core)."
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+      fail "Rust is not installed and there is no curl or wget to get it: install Rust from https://rustup.rs, then build again (Settings: Build Rust core)."
     fi
     say "installing Rust with rustup (first time; it goes in ~/.cargo and ~/.rustup)"
-    # shellcheck disable=SC2086
-    $get https://sh.rustup.rs | sh -s -- -y --profile minimal
+    rustup_init=$(mktemp "${TMPDIR:-/tmp}/rustup-init.XXXXXX") || fail "could not create temporary file for rustup installer"
+    trap 'rm -f "$rustup_init"' EXIT INT TERM
+    if command -v curl >/dev/null 2>&1; then
+      curl --proto '=https' --tlsv1.2 -sSf -o "$rustup_init" https://sh.rustup.rs
+    else
+      wget --https-only --secure-protocol=TLSv1_2 -qO "$rustup_init" https://sh.rustup.rs
+    fi || fail "could not download rustup installer (offline?): install Rust from https://rustup.rs, then build again (Settings: Build Rust core)."
+    sh "$rustup_init" -y --profile minimal || fail "Rust did not install (see above; offline?): install it from https://rustup.rs, then build again (Settings: Build Rust core)."
+    rm -f "$rustup_init"
+    trap - EXIT INT TERM
   fi
   rustc --version >/dev/null 2>&1 && cargo --version >/dev/null 2>&1 \
     || fail "Rust did not install (see above; offline?): install it from https://rustup.rs, then build again (Settings: Build Rust core)."

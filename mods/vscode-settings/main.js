@@ -38,7 +38,7 @@ const herdrKeys = () => { try { return keys() ?? []; } catch { return []; } };
 export default class Settings extends View {
   init(_props, cx) {
     this.v = normalize({});
-    this.error = null; this.saved = 0; this.core = null; this.built = false; this.editor = null; this.editorBuilt = false;
+    this.error = null; this.saved = 0; this.writingCount = 0; this.writeQueue = Promise.resolve(); this.core = null; this.built = false; this.editor = null; this.editorBuilt = false;
     this.toRust = false; this.buildNote = null; // Rust picked without a built core: the build that sets it; its last step
     this.inputs = {};
     this.number("files.autoSaveDelay");
@@ -106,9 +106,10 @@ export default class Settings extends View {
   }
 
   load(cx) {
-    if (this.writing) return;
+    if (this.writingCount > 0) return;
     cx.spawn(async (cx) => {
       const text = await readTextFile(settingsPath()).catch(() => null);
+      if (this.writingCount > 0) return;
       try { this.show(normalize(parse(text))); this.error = null; if (this.inlineSource() !== this.inl.source) this.loadInline(cx); }
       catch { this.error = "vscode-settings.json has a syntax error. Fix it in settings.json; nothing is written until then."; }
       cx.notify();
@@ -116,8 +117,12 @@ export default class Settings extends View {
   }
 
   write(change, cx, then = null) {
-    this.writing = true;
+    this.writingCount = (this.writingCount ?? 0) + 1;
+    const prev = this.writeQueue ?? Promise.resolve();
+    let release;
+    this.writeQueue = new Promise((r) => { release = r; });
     cx.spawn(async (cx) => {
+      await prev;
       try {
         this.show(await updateFile(fileIo(settingsPath()), change));
         this.error = null;
@@ -127,9 +132,11 @@ export default class Settings extends View {
       } catch (e) {
         this.error = /Invalid value/.test(e?.message) ? e.message : `Cannot write settings: ${e?.message ?? e}`;
         this.show(this.v, true); // put the field back to the last good value
+      } finally {
+        this.writingCount = Math.max(0, (this.writingCount ?? 1) - 1);
+        release();
+        cx.notify();
       }
-      this.writing = false;
-      cx.notify();
     });
   }
 
@@ -351,7 +358,7 @@ export default class Settings extends View {
   stepper(t, key, step) {
     const btn = (id, label, dir) => div().id(`${key}-${id}`).size(26).flex().items_center().justify_center().rounded(4).cursor_pointer()
       .border_1().border_color(t.input).bg(t.background).text_color(t.foreground).hover((s) => s.bg(t.hover))
-      .accessibility_label(`${dir < 0 ? "Decrease" : "Increase"}`).on_click((_e, cx) => this.set(key, step(this.v[key], dir), cx))
+      .accessibility_label(`${dir < 0 ? "Decrease" : "Increase"}`).on_click((_e, cx) => this.write((raw) => withSetting(raw, key, step(normalize(raw)[key], dir)), cx))
       .child(label);
     return h_flex().flex_none().gap(4).items_center()
       .child(btn("dec", "−", -1))

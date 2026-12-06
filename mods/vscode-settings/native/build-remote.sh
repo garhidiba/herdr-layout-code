@@ -66,17 +66,16 @@ pack() {
     tar -c --format ustar --owner 0 --group 0 --sort name -f - -C "$1" .
   fi | gzip -9n
 }
-targets() { for t in "$@"; do printf ' --target %s' "$t"; done; }
+run_cargo() {
+  sub=$1; shift
+  cargo "$sub" --release --locked --manifest-path "$here/Cargo.toml" --target-dir "$out/target" --features vscode-core/tokenize "$@" -p vsedit -p vscode-core
+}
 
 mkdir -p "$out"
-build="--release --locked --manifest-path $here/Cargo.toml --target-dir $out/target --features vscode-core/tokenize"
-# shellcheck disable=SC2046,SC2086
-cargo zigbuild $build $(targets aarch64-unknown-linux-musl x86_64-unknown-linux-musl) -p vsedit -p vscode-core || fail "the Linux build failed (see above)"
-# shellcheck disable=SC2046,SC2086
-cargo zigbuild $build $(targets x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm) -p vsedit -p vscode-core || fail "the Windows build failed (see above)"
+run_cargo zigbuild --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl || fail "the Linux build failed (see above)"
+run_cargo zigbuild --target x86_64-pc-windows-gnu --target aarch64-pc-windows-gnullvm || fail "the Windows build failed (see above)"
 if [ -n "$MAC_TARGETS" ]; then
-  # shellcheck disable=SC2046,SC2086
-  cargo build $build $(targets $MAC_TARGETS) -p vsedit -p vscode-core || fail "the macOS build failed (see above)"
+  run_cargo build --target aarch64-apple-darwin --target x86_64-apple-darwin || fail "the macOS build failed (see above)"
 fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/vsedit/Cargo.toml" | head -n 1)
 rel() { printf '%s/target/%s/release/%s' "$out" "$1" "$2"; }

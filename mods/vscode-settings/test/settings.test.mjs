@@ -1,8 +1,15 @@
 // node --test mods/vscode-settings/test/settings.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULTS, parse, normalize, coreEngine, editorEngine, withSetting, withDefaults, serialize, updateFile, stepDelay, coreStatus, coreCurrent,
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { DEFAULTS, parse, loose, normalize, coreEngine, editorEngine, withSetting, withDefaults, serialize, updateFile, stepDelay, coreStatus, coreCurrent,
   editorStatus, editorCurrent, modelChoices, chosenModel, modelStatus, modelWarning, keyLine, endpointProblem, withProvider, withOwn, ownValue, ownKey, buildStatus } from "../settings.js";
+
+const INSTALL_SH = fileURLToPath(new URL("../native/install.sh", import.meta.url));
 
 // An in-memory file with writeTextFile's contract: writes only when `expected` still matches.
 function memoryFile(text, { raceOnce = null } = {}) {
@@ -277,4 +284,53 @@ test("statusBar.usage.* toggles default to true and accept booleans only", () =>
   assert.equal(normalize({ "statusBar.usage.agy.claudeGptSession": false })["statusBar.usage.agy.claudeGptSession"], false);
   assert.equal(normalize({ "statusBar.usage.agy.claudeGptSession": "no" })["statusBar.usage.agy.claudeGptSession"], true);
   assert.throws(() => withSetting({}, "statusBar.usage.claude.session", "no"), /Invalid value/);
+});
+
+test("loose() strips trailing commas while preserving ,} and ,] inside string literals", () => {
+  const input = `{
+    // comment with , }
+    "a": "keep, }",
+    "b": "keep,]",
+    "c": "nested \\"quote\\", ] and , }",
+    "editor.tabSize": 2,
+  }`;
+  assert.deepEqual(loose(input), {
+    a: "keep, }",
+    b: "keep,]",
+    c: 'nested "quote", ] and , }',
+    "editor.tabSize": 2,
+  });
+});
+
+test("install.sh set_engine handles block comments with {, commented-out core.engine, and string literals", () => {
+  const runSetEngine = (initial, engine = "js") => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-install-test-"));
+    try {
+      const file = path.join(dir, "vscode-settings.json");
+      if (initial !== null) fs.writeFileSync(file, initial, "utf8");
+      execFileSync("sh", [INSTALL_SH, "--engine", engine], {
+        env: { ...process.env, HERDR_APP_HOME: dir },
+        stdio: "pipe",
+      });
+      const files = fs.readdirSync(dir);
+      assert.deepEqual(files, ["vscode-settings.json"], "no leftover temp files");
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  assert.deepEqual(runSetEngine(null, "js"), { "core.engine": "js" });
+  assert.deepEqual(
+    runSetEngine('/* { not the root brace */\n{\n  "editor.tabSize": 2,\n}\n', "js"),
+    { "editor.tabSize": 2, "core.engine": "js" },
+  );
+  assert.deepEqual(
+    runSetEngine('{\n  // "core.engine": "rust"\n  /* "core.engine": "rust" */\n  "note": "a, } // b",\n  "editor.tabSize": 4,\n}\n', "js"),
+    { note: "a, } // b", "editor.tabSize": 4, "core.engine": "js" },
+  );
+  assert.deepEqual(
+    runSetEngine('{\n  "core.engine": "rust",\n  "editor.tabSize": 2\n}\n', "js"),
+    { "core.engine": "js", "editor.tabSize": 2 },
+  );
 });

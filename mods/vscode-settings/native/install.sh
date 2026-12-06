@@ -42,25 +42,83 @@ while [ $# -gt 0 ]; do
 done
 case $engine in ''|rust|js) ;; *) fail "--engine must be rust or js, not '$engine'" ;; esac
 
-# Sets "core.engine" in vscode-settings.json, keeping every other key (and comments) as they are.
+# Sets "core.engine" in vscode-settings.json, keeping every other key as it is (JSONC-safe, atomic write).
 set_engine() {
-  file=$home/vscode-settings.json tmp=$home/vscode-settings.json.tmp.$$
+  file=$home/vscode-settings.json
   mkdir -p "$home"
-  if [ ! -s "$file" ] || [ "$(sed 's#^[[:space:]]*//.*##' "$file" | tr -d ' \t\r\n')" = "{}" ]; then
-    printf '{\n  "core.engine": "%s"\n}\n' "$1" > "$tmp"
-  elif grep -q '"core\.engine"' "$file"; then
-    sed -E 's/("core\.engine"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"'"$1"'"/' "$file" > "$tmp"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import sys, os, re, json, tempfile
+file_path, val = sys.argv[1], sys.argv[2]
+text = ""
+if os.path.exists(file_path):
+    with open(file_path, "r", encoding="utf-8") as f:
+        text = f.read()
+obj = {}
+if text.strip():
+    s = text.lstrip("\ufeff")
+    s = re.sub(r"(\"(?:[^\"\\]|\\.)*\")|/\*[\s\S]*?\*/|//[^\n]*", lambda m: m.group(1) or "", s)
+    s = re.sub(r"(\"(?:[^\"\\]|\\.)*\")|,(\s*[}\]])", lambda m: m.group(1) or m.group(2), s)
+    obj = json.loads(s)
+    if not isinstance(obj, dict):
+        raise ValueError("vscode-settings.json is not a JSON object")
+obj["core.engine"] = val
+tmp = None
+try:
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(file_path) or ".", prefix=".vscode-settings.", suffix=".tmp", mode="w", encoding="utf-8", delete=False) as f:
+        tmp = f.name
+        json.dump(obj, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, file_path)
+    tmp = None
+finally:
+    if tmp:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+' "$file" "$1" || fail "could not update $file"
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+const fs = require("fs"), path = require("path");
+const [file, val] = process.argv.slice(1);
+let text = "";
+try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+let obj = {};
+if (text.trim()) {
+  const clean = text.replace(/^\uFEFF/, "")
+    .replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, s) => s ?? "")
+    .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (m, s, t) => s ?? t);
+  obj = JSON.parse(clean);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("vscode-settings.json is not a JSON object");
+}
+obj["core.engine"] = val;
+const tmp = path.join(path.dirname(file), `.vscode-settings.${process.pid}.${Date.now()}.tmp`);
+try {
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+} catch (e) {
+  try { fs.unlinkSync(tmp); } catch {}
+  throw e;
+}
+' "$file" "$1" || fail "could not update $file"
   else
-    # After the object's opening brace (the first one outside a // comment line).
-    awk -v v="$1" '
-      !done && !/^[[:space:]]*\/\// && (i = index($0, "{")) {
-        print substr($0, 1, i); print "  \"core.engine\": \"" v "\","
-        rest = substr($0, i + 1); if (rest ~ /[^[:space:]]/) print rest
-        done = 1; next
-      }
-      { print }' "$file" > "$tmp"
+    tmp=$home/vscode-settings.json.tmp.$$
+    if [ ! -s "$file" ] || [ "$(sed 's#^[[:space:]]*//.*##' "$file" | tr -d ' \t\r\n')" = "{}" ]; then
+      printf '{\n  "core.engine": "%s"\n}\n' "$1" > "$tmp"
+    elif grep -q '"core\.engine"' "$file"; then
+      sed -E 's/("core\.engine"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"'"$1"'"/' "$file" > "$tmp"
+    else
+      awk -v v="$1" '
+        !done && !/^[[:space:]]*\/\// && (i = index($0, "{")) {
+          print substr($0, 1, i); print "  \"core.engine\": \"" v "\","
+          rest = substr($0, i + 1); if (rest ~ /[^[:space:]]/) print rest
+          done = 1; next
+        }
+        { print }' "$file" > "$tmp"
+    fi
+    mv -f "$tmp" "$file"
   fi
-  mv -f "$tmp" "$file"
   printf 'vscode-core: "core.engine" is now "%s" in %s\n' "$1" "$file"
 }
 
