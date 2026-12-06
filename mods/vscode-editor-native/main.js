@@ -60,12 +60,13 @@ export default class NativeEditor extends View {
       const bin = p.server ?? `${appHome()}/vscode-core/vsedit`, vscode = p.vscode ?? `${appHome()}/mods/vscode-viewer/vscode`;
       try {
         const r = await exec(bin, ["--serve", "--vscode", vscode]);
-        const port = JSON.parse(r.stdout).port;
+        const { port, token } = JSON.parse(r.stdout);
         if (!port) throw new Error(r.stdout || r.stderr || `exit ${r.code}`);
         this.timings.spawn = now() - this.t0;
         this.sock = await net.connect("127.0.0.1", port);
         this.timings.connect = now() - this.t0;
         this.server = `port ${port}`;
+        if (token) this.send({ op: "auth", token });
         this.send({ op: "open", file: this.file });
         await this.readLoop(cx);
         this.server = "closed";

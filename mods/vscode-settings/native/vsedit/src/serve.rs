@@ -19,11 +19,49 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// 256-bit CSPRNG hex token from `/dev/urandom`.
+pub fn generate_token() -> std::io::Result<String> {
+    let mut buf = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    let mut out = String::with_capacity(64);
+    for b in buf {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn read_bounded_line(r: &mut impl BufRead, max: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    let n = r.take((max + 1) as u64).read_until(b'\n', &mut buf).ok()?;
+    if n == 0 || buf.len() > max {
+        return None;
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    String::from_utf8(buf).ok()
+}
+
 pub fn run(vscode: PathBuf) -> ! {
     let (index, theme) = crate::setup(&vscode).unwrap_or_else(|e| fail(&e));
+    let token = generate_token().unwrap_or_else(|e| fail(&e.to_string()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| fail(&e.to_string()));
     let port = listener.local_addr().map(|a| a.port()).unwrap_or_else(|e| fail(&e.to_string()));
-    println!("{}", json!({ "port": port }));
+    println!("{}", json!({ "port": port, "token": token }));
     let _ = std::io::stdout().flush();
     detach();
     static CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -36,7 +74,7 @@ pub fn run(vscode: PathBuf) -> ! {
     let accepted = listener.accept();
     CONNECTED.store(true, std::sync::atomic::Ordering::SeqCst); // the 20 s watchdog is only for a client that never came
     match accepted {
-        Ok((stream, _)) => serve(stream, Server::new(vscode, index, theme)),
+        Ok((stream, _)) => serve(stream, Server::new(vscode, index, theme), &token),
         Err(_) => std::process::exit(1),
     }
     crate::lang::shutdown(); // the language servers end with the editor
@@ -74,16 +112,24 @@ enum Msg {
 
 /// Serves `stream` until the client goes or closes: requests in, replies and frames out; workers (tokenizer, git,
 /// language servers, inline suggestions) wake the loop through term::wake.
-pub fn serve(stream: TcpStream, mut s: Server) {
+pub fn serve(stream: TcpStream, mut s: Server, token: &str) {
     let _ = stream.set_nodelay(true);
     let (tx, rx) = mpsc::channel();
     let reader = stream.try_clone().expect("socket clone");
     let client = tx.clone();
+    let expected_token = token.to_string();
     std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines() {
-            let Ok(line) = line else { break };
-            let v = serde_json::from_str(&line).unwrap_or_else(|e| json!({ "op": "bad", "error": e.to_string() }));
-            let _ = client.send(Msg::Client(v));
+        let mut br = BufReader::new(reader);
+        let auth_ok = read_bounded_line(&mut br, MAX_LINE_BYTES)
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+            .is_some_and(|v| v["op"].as_str() == Some("auth") && v["token"].as_str().is_some_and(|t| token_eq(t, &expected_token)));
+        if auth_ok {
+            while let Some(line) = read_bounded_line(&mut br, MAX_LINE_BYTES) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { break };
+                if client.send(Msg::Client(v)).is_err() {
+                    break;
+                }
+            }
         }
         let _ = client.send(Msg::Closed);
     });
@@ -195,8 +241,10 @@ impl Server {
             }
             "view" | "scroll" => {
                 let (first, last) = (num("first"), num("last"));
-                self.view = (last.saturating_sub(first) + 1, v["cols"].as_u64().map_or(self.view.1, |c| c.max(1) as usize));
-                (ed.top, ed.top_sub) = (first.min(ed.buf.lines.len() - 1), 0);
+                let rows = last.saturating_sub(first).saturating_add(1).min((i32::MAX - 2) as usize);
+                let cols = v["cols"].as_u64().map_or(self.view.1, |c| (c.max(1) as usize).min(i32::MAX as usize));
+                self.view = (rows, cols);
+                (ed.top, ed.top_sub) = (first.min(ed.buf.lines.len().saturating_sub(1)), 0);
             }
             "save" => ed.run_act(Act::Save, None),
             "close" => {
@@ -289,8 +337,8 @@ impl Server {
     /// The next frame: what changed since the last one (None when nothing did).
     pub fn frame(&mut self) -> Option<Value> {
         let ed = self.ed.as_mut()?;
-        ed.rows = self.view.0 as i32 + 2; // height(): the rows less the breadcrumbs and the status bar
-        ed.cols = (self.view.1 + ed.gutter()) as i32;
+        ed.rows = self.view.0.min((i32::MAX - 2) as usize) as i32 + 2; // height(): the rows less the breadcrumbs and the status bar
+        ed.cols = self.view.1.saturating_add(ed.gutter()).min(i32::MAX as usize) as i32;
         let screen = ed.screen();
         let mut out = Map::new();
         let mut sent = HashMap::with_capacity(screen.rows.len());
@@ -518,9 +566,12 @@ mod tests {
     #[test]
     fn the_socket_loop_opens_pushes_frames_and_ends_when_closed() {
         let f = file("sock.ts", "const 한 = 1;\n");
+        let token = generate_token().unwrap();
+        assert_eq!(token.len(), 64);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let thread = std::thread::spawn(move || serve(listener.accept().unwrap().0, server()));
+        let tok_srv = token.clone();
+        let thread = std::thread::spawn(move || serve(listener.accept().unwrap().0, server(), &tok_srv));
         let mut c = TcpStream::connect(addr).unwrap();
         let mut r = BufReader::new(c.try_clone().unwrap());
         // messages until one that `ok` takes
@@ -533,6 +584,7 @@ mod tests {
             }
         };
         let line0 = |v: &Value| v["lines"].as_array().and_then(|ls| ls.iter().find(|l| l["l"] == 0).cloned());
+        writeln!(c, "{}", json!({ "op": "auth", "token": token })).unwrap();
         writeln!(c, "{}", json!({ "op": "open", "path": f })).unwrap();
         assert_eq!(until(&|v| v["op"] != "frame")["op"], "opened");
         // the text at once, its colors when the tokens come (the keyword gets its own run)
@@ -542,5 +594,37 @@ mod tests {
         writeln!(c, "{}", json!({ "op": "close" })).unwrap();
         until(&|v| v["op"] == "closed");
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn socket_rejects_bad_auth_cross_protocol_and_overlong_lines() {
+        for payload in [
+            "GET / HTTP/1.1\r\n".to_string(),
+            format!("{}\n", json!({ "op": "open", "path": "/tmp/x" })),
+            format!("{}\n", json!({ "op": "auth", "token": "wrong" })),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let thread = std::thread::spawn(move || serve(listener.accept().unwrap().0, server(), "expected-token"));
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(payload.as_bytes()).unwrap();
+            let mut buf = String::new();
+            let n = c.read_to_string(&mut buf).unwrap();
+            assert_eq!(n, 0, "server must close immediately without replying for {payload:?}");
+            thread.join().unwrap();
+        }
+        let mut cursor = std::io::Cursor::new(b"123456\n");
+        assert!(read_bounded_line(&mut cursor, 4).is_none());
+        let mut cursor2 = std::io::Cursor::new(b"1234\n");
+        assert_eq!(read_bounded_line(&mut cursor2, 5).as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn extreme_view_bounds_do_not_overflow_or_panic() {
+        let (mut s, _f, _) = opened("bounds.txt", "a\n");
+        let r = s.request(&json!({ "op": "view", "first": 0, "last": u64::MAX, "cols": u64::MAX }));
+        assert!(r.is_empty());
+        let _ = s.frame();
+        assert!(s.ed.as_ref().unwrap().rows > 0 && s.ed.as_ref().unwrap().cols > 0);
     }
 }
