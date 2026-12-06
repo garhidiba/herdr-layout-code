@@ -42,7 +42,9 @@ async function requestClose(address) {
     return false;
   }
 }
-const closeTabs = createTabCloser({ run, panes, requestClose });
+const closeTabs = createTabCloser({ run, panes, requestClose,
+  viewerFiles: () => shared(VIEWER_FILES),
+  fail: (body) => notify({ title: "Close", body, level: "error" }) });
 // A viewer's file: as its opener (or the viewer, once clicked) recorded it, else as the viewer shared it when it was last
 // focused, else the one known file named as its tab is (move.js fileByName).
 const viewerOf = (pane) => {
@@ -224,7 +226,7 @@ export default class Tabs extends View {
     const t = theme();
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
-    const dirty = dirtyTabs(space, panes());
+    const dirty = dirtyTabs(space, panes(), shared(VIEWER_FILES));
     // A tab's × on the space's last tab closes without Herdr's "Close space?": vscode-spaces keeps the space as a gray row.
     // An unsaved editor asks first (close.js).
     const stop = (_e, cx) => cx.stop_propagation();

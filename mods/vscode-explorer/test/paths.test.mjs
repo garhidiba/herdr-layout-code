@@ -1,7 +1,7 @@
 // node --test mods/vscode-explorer/test/paths.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, topLevelItems, extraLines, closesForDeleted, downloadAsked } from "../paths.js";
+import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, topLevelItems, extraLines, closesForDeleted, reopenClose, clipboardCommand, downloadAsked } from "../paths.js";
 
 test("a dialog grows by the lines a long file name wraps onto, and not for a short one", () => {
   assert.equal(deleteTitle("/p/Invoice-44K7PLUN-0001 copy 2.pdf"), "Are you sure you want to delete 'Invoice-44K7PLUN-0001 copy 2.pdf'?");
@@ -307,4 +307,28 @@ test("multi-item menuItems, deleteTitle, and topLevelItems", () => {
     topLevelItems([{ path: "/r/dir", dir: true }, { path: "/r/dir/a.txt", dir: false }, { path: "/r/b.txt", dir: false }]).map(x => x.path),
     ["/r/dir", "/r/b.txt"],
   );
+});
+
+test("Windows clipboardCommand doubles ASCII and PowerShell curly single quotes", () => {
+  const [cmd, args] = clipboardCommand("win", "a'b‘c’d‚e‛f");
+  assert.equal(cmd, "powershell");
+  assert.equal(args.at(-1), "Set-Clipboard -Value 'a''b‘‘c’’d‚‚e‛‛f'");
+});
+
+test("reopenClose closes only the pane in a multi-pane tab and blocks unsaved editors or dirty viewers", () => {
+  const panes = [
+    { pane: "p1", tab: "t1", terminal: "tm1", title: "a.ts — vsedit" },
+    { pane: "p2", tab: "t2", terminal: "tm2", title: "b.ts — vsedit" },
+    { pane: "p3", tab: "t2", terminal: "tm3", title: "zsh" },
+    { pane: "p4", tab: "t3", terminal: "tm4", title: "● c.ts — vsedit" },
+    { pane: "p5", tab: "t4", terminal: "tm5", title: "● d.ts — vsedit (closing)" },
+    { pane: "pv", tab: "t5", terminal: null, mod: "vscode-viewer" },
+  ];
+  assert.deepEqual(reopenClose({ tab: "t1", pane: "p1" }, panes), ["tab.close", { id: "t1" }]);
+  assert.deepEqual(reopenClose({ tab: "t2", pane: "p2" }, panes), ["pane.close", { pane: "p2" }]);
+  assert.equal(reopenClose({ tab: "t3", pane: "p4" }, panes), null);
+  assert.equal(reopenClose({ tab: "t4", pane: "p5" }, panes), null);
+  assert.deepEqual(reopenClose({ tab: "t5", pane: "pv" }, panes, { pv: { file: "/p/a.csv", dirty: false } }), ["tab.close", { id: "t5" }]);
+  assert.equal(reopenClose({ tab: "t5", pane: "pv" }, panes, { pv: { file: "/p/a.csv", dirty: true } }), null);
+  assert.equal(reopenClose({ tab: "t5", pane: "pv" }, panes, {}, { pane: "pv", file: "/p/a.csv", dirty: true }), null);
 });

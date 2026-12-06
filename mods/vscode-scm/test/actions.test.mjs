@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseStatus, fileState, groupState, fileMenuItems, groupMenuItems, menuHeight, actionSteps, confirmOf } from "../actions.js";
+import { parseStatus, fileState, groupState, fileMenuItems, groupMenuItems, menuHeight, actionSteps, confirmOf, clipboardCommand } from "../actions.js";
 
 const actions = (rows) => rows.filter((r) => r !== "-").map((r) => r[1]);
 
@@ -134,4 +134,10 @@ test("Stage All, Unstage All and Discard All act on the whole repo", () => {
     all("discardAll"); assert.equal(r.git("status", "--porcelain"), "");
     assert.equal(readFileSync(join(r.dir, "a.txt"), "utf8"), "one\n");
   } finally { r.done(); }
+});
+
+test("Windows clipboardCommand doubles ASCII and PowerShell curly single quotes", () => {
+  const [cmd, args] = clipboardCommand("win", "a'b‘c’d‚e‛f");
+  assert.equal(cmd, "powershell");
+  assert.equal(args.at(-1), "Set-Clipboard -Value 'a''b‘‘c’’d‚‚e‛‛f'");
 });

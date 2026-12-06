@@ -7,7 +7,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, appHome
 import { freshRoot, encode, decode } from "./cache.js";
 import { createCore, relevant, stampOf, stale } from "./core.js";
 import { layoutSections, flexSection, sashPair, dragSash } from "./sections.js";
-import { syncAction, syncSteps, syncError, BUSY } from "./sync.js";
+import { syncAction, syncSteps, syncError, upstreamOf, BUSY } from "./sync.js";
 import { friendlyError } from "./offline.js";
 import { ScmMenu, openScmMenu, openDiff, baseName, GIT_REQUEST } from "./menu.js";
 
@@ -163,7 +163,6 @@ async function readRepo(repo, root, on) {
 
 // With "core.engine": "rust", vscode-core does the reads (same shapes); each falls back to the JS above when it gives null.
 const core = createCore({ exec, readTextFile, notify, appHome, shared, setShared });
-const upstreamOf = (repo) => repo?.ahead !== null && repo?.upstream ? [repo.upstream] : [];
 const repoList = async (cwd, on) => (await core(["repos", cwd], on)) ?? scanRepos(cwd, on);
 const repoData = async (repo, root, on) => (await core(["repo", root, ...upstreamOf(repo).flatMap((u) => ["--upstream", u])], on)) ?? readRepo(repo, root, on);
 async function commitFiles(root, hash, on) {

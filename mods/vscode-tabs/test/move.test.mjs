@@ -41,7 +41,7 @@ function harness({ parked = true, kept = true, empty = false, focusable = true }
   const move = createMover({ run, panes: rows, spaces: () => [{ id: "s", tabs }], viewerOf: (pane) => viewers[pane] ?? null,
     remember: (pane, file) => remembered.push([pane, file]), fail: (reason) => failed.push(reason) });
   const sleep = async () => { pending?.(); pending = null; };
-  return { move: (req) => move(req, sleep), calls, panes, tabs, remembered, failed, focus: (p) => { focus = p; } };
+  return { move: (req) => move(req, sleep), calls, panes, tabs, viewers, remembered, failed, focus: (p) => { focus = p; } };
 }
 
 test("an editor tab joins a shell's tab right of its pane; its own tab goes with its only pane", async () => {
@@ -174,4 +174,12 @@ test("a viewer nobody recorded is found by its tab's name when exactly one known
   assert.equal(fileByName("logo.png", known), null, "two files of that name");
   assert.equal(fileByName("none.png", known), null);
   assert.equal(fileByName(undefined, known), null);
+});
+
+test("a dirty viewer is blocked from moving so unsaved edits aren't lost", async () => {
+  const h = harness();
+  h.viewers.pv = { file: "/p/sheet.csv", on: null, dirty: true };
+  assert.equal(await h.move({ pane: "pv", into: "a", place: "right" }), false);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.failed, ["Save before moving this viewer."]);
 });

@@ -84,7 +84,7 @@ export function confirmOf(action, { path, state, count }) {
 // Copies of vscode-explorer's paths.js / remote.js (mods can't import each other's files).
 export const keysOs = (platform) => (platform === "macos" ? "mac" : platform === "windows" ? "win" : "linux");
 export function clipboardCommand(os, text) {
-  if (os === "win") return ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `Set-Clipboard -Value '${text.replaceAll("'", "''")}'`]];
+  if (os === "win") return ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `Set-Clipboard -Value '${String(text).replace(/['‘’‚‛]/g, "$&$&")}'`]];
   const tool = os === "mac" ? "pbcopy" : "if command -v wl-copy >/dev/null 2>&1; then wl-copy; else xclip -selection clipboard; fi";
   return ["sh", ["-c", `printf %s "$1" | { ${tool}; }`, "copy", text]];
 }

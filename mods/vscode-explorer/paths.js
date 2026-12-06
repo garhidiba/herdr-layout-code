@@ -341,9 +341,21 @@ export const splitArgs = ({ pane, argv, file, on }) => (argv
   ? { direction: "right", pane, argv: [...launcherArgv(argv[0]), ...argv.slice(1)] }
   : { direction: "right", pane, mod: "vscode-viewer", props: { file, on } });
 
+// What Reopen Editor With… closes for pane `pane` in tab `tab`: null when the pane has unsaved changes (caller warns
+// instead of discarding them), ["pane.close", { pane }] when the tab holds other panes, else ["tab.close", { id: tab }].
+export function reopenClose({ tab, pane }, panes, viewers = {}, focusedViewer = null) {
+  const p = panes.find(x => x.pane === pane);
+  if (!p) return ["tab.close", { id: tab }];
+  const unsaved = p.terminal
+    ? isEditorTitle(p.title) && (p.title.startsWith("● ") || p.title.endsWith(" (closing)"))
+    : p.mod === "vscode-viewer" && Boolean((viewers?.[p.pane] ?? (focusedViewer?.pane === p.pane ? focusedViewer : null))?.dirty);
+  if (unsaved) return null;
+  return panes.filter(x => x.tab === tab).length > 1 ? ["pane.close", { pane }] : ["tab.close", { id: tab }];
+}
+
 // [program, args] putting text on this computer's clipboard, or showing a path in its file manager.
 export function clipboardCommand(os, text) {
-  if (os === "win") return ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `Set-Clipboard -Value '${text.replaceAll("'", "''")}'`]];
+  if (os === "win") return ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `Set-Clipboard -Value '${String(text).replace(/['‘’‚‛]/g, "$&$&")}'`]];
   const tool = os === "mac" ? "pbcopy" : "if command -v wl-copy >/dev/null 2>&1; then wl-copy; else xclip -selection clipboard; fi";
   return ["sh", ["-c", `printf %s "$1" | { ${tool}; }`, "copy", text]];
 }

@@ -20,14 +20,16 @@ const bar = () => [
 
 // The closer with a fake Herdr: `editors` answers each request (terminal -> what its editor does on each tick, as a
 // list of titles, null for "it ended"); `sent` false means the request could not be sent.
-function harness({ editors = {}, sent = true } = {}) {
-  const panes = bar(), calls = [];
+function harness({ editors = {}, sent = true, viewerFiles = null } = {}) {
+  const panes = bar(), calls = [], failed = [];
   let clock = 0;
   const ticks = {};
   const closer = createTabCloser({
     run: (name, args) => calls.push([name, args]),
     panes: () => panes,
     requestClose: async (terminal) => { calls.push(["request", terminal]); ticks[terminal] = [...(editors[terminal] ?? [])]; return sent; },
+    viewerFiles: () => viewerFiles,
+    fail: (reason) => failed.push(reason),
     now: () => clock,
   });
   const sleep = async (ms) => {
@@ -38,7 +40,7 @@ function harness({ editors = {}, sent = true } = {}) {
       if (title === null) panes.splice(i, 1); else panes[i].title = title;
     }
   };
-  return { close: (list) => closer(list, sleep), calls, panes, time: () => clock };
+  return { close: (list) => closer(list, sleep), calls, failed, panes, time: () => clock };
 }
 
 test("shells, agents, viewers and saved editors close at once with tab.close, confirmed kept", async () => {
@@ -117,6 +119,17 @@ test("a second × while the first request waits sends nothing more", async () =>
   const h = harness({ editors: { t2: ["● a.ts — vsedit (closing)", "● a.ts — vsedit (closing)", null] } });
   await Promise.all([h.close([{ id: "b" }]), h.close([{ id: "b" }])]);
   assert.deepEqual(h.calls, [["tab.select", { id: "b" }], ["request", "t2"]]);
+});
+
+test("a dirty viewer tab is selected and kept open with a warning while clean tabs still close", async () => {
+  const h = harness({ viewerFiles: { p3: { file: "/p/sheet.csv", dirty: true } } });
+  await h.close([{ id: "c" }, { id: "a" }]);
+  assert.deepEqual(h.calls, [["tab.select", { id: "c" }], ["tab.close", { id: "a" }]]);
+  assert.deepEqual(h.failed, ["Save before closing this viewer."]);
+  const clean = harness({ viewerFiles: { p3: { file: "/p/sheet.csv", dirty: false } } });
+  await clean.close([{ id: "c" }]);
+  assert.deepEqual(clean.calls, [["tab.close", { id: "c" }]]);
+  assert.deepEqual(clean.failed, []);
 });
 
 // The real script against a process tree like a remote tab's: a shell, the launcher (vsedit.sh), the editor below it.

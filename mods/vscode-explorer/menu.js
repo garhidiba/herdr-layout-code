@@ -6,7 +6,7 @@ import { exec, hc, run, spaces, panes, terminals, machines, props, openOverlay, 
 import { createOpenTab, noteViewer } from "./launch.js";
 import { createWarmPool, TIMING } from "./warm.js";
 import { menuItems, menuHeight, openWith, spaceCommand, baseName, parentOf, relativeTo, nameProblem, vscodeRemoteArgs, isMarkdown, isImage, editorPaneOf, viewerPaneOf, wantsEditor,
-  tabMenuItems, moveRows, outRows, moveOf, closeArgs, fileTabs, splitArgs, clipboardCommand, revealCommand, withDetails, deleteTitle, topLevelItems, extraLines, closesForDeleted, isWindowsPath, DETAILS } from "./paths.js";
+  tabMenuItems, moveRows, outRows, moveOf, closeArgs, fileTabs, splitArgs, reopenClose, clipboardCommand, revealCommand, withDetails, deleteTitle, topLevelItems, extraLines, closesForDeleted, isWindowsPath, DETAILS } from "./paths.js";
 import { createOps } from "./ops.js";
 import { createSplitOpen } from "./split.js";
 import { createRemote, createOpenFile, keysOs, ROOT, INSTALL_COMMAND, INSTALL_REQUEST } from "./remote.js";
@@ -276,10 +276,20 @@ export class TabMenu extends ExplorerMenu {
     if (action === "reopenWith") { this.withList = true; this.at = -1; return cx.notify(); }
     // Move into Tab… / Move to New Tab… list the tabs or the tab's panes in place (a popup opened from this one didn't show).
     if (action === "moveInto" || action === "moveOut") { this.moving = action === "moveInto" ? "into" : "out"; this.at = -1; return cx.notify(); }
-    // Reopen: the new tab first (closing the old one first could close the space), then the old one.
-    if (action === "editor" || action === "viewer") return !this.opening && (this.opening = true) && cx.spawn(async cx => {
-      try { await openFile(t.file, { on: t.on, how: action, folder: t.root ?? undefined }, cx); run("tab.close", { id: t.tab }); } finally { this.close(); }
-    });
+    // Reopen: the new tab first (closing the old one first could close the space), then the old pane or tab.
+    if (action === "editor" || action === "viewer") {
+      if (!reopenClose(t, panes(), shared(VIEWER_FILES), shared("vscode-viewer.focused"))) {
+        this.close();
+        return toast("Save before reopening this file.");
+      }
+      return !this.opening && (this.opening = true) && cx.spawn(async cx => {
+        try {
+          await openFile(t.file, { on: t.on, how: action, folder: t.root ?? undefined }, cx);
+          const close = reopenClose(t, panes(), shared(VIEWER_FILES), shared("vscode-viewer.focused"));
+          if (close) run(...close);
+        } finally { this.close(); }
+      });
+    }
     // A viewer's Split Right: its new pane is remembered as the Explorer's opens are, so it can move too (closed once shown).
     if (action === "split" && !t.argv) return !this.opening && (this.opening = true) && cx.spawn(async cx => {
       try { await noteViewer({ panes, remember: rememberViewer, open: () => run("pane.split", splitArgs(t)), props: { file: t.file, on: t.on }, cx }); } finally { this.close(); }

@@ -1,7 +1,7 @@
 // node --test mods/vscode-scm/test/sync.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { syncAction, syncSteps, syncError } from "../sync.js";
+import { syncAction, syncSteps, syncError, upstreamOf } from "../sync.js";
 
 const repo = (ab) => ({ branch: "main", oid: "abc", upstream: "origin/main", ahead: 0, behind: 0, ...ab });
 
@@ -44,9 +44,23 @@ test("sync is the repo's own pull, then push; push and pull are plain", () => {
 });
 
 test("publish sets the upstream on origin when there is one, else the first remote", () => {
-  assert.deepEqual(syncSteps("publish", "feat", ["upstream", "origin"]), [["push", "-u", "origin", "feat"]]);
-  assert.deepEqual(syncSteps("publish", "feat", ["gh"]), [["push", "-u", "gh", "feat"]]);
+  assert.deepEqual(syncSteps("publish", "feat", ["upstream", "origin"]), [["push", "-u", "--", "origin", "refs/heads/feat"]]);
+  assert.deepEqual(syncSteps("publish", "feat", ["gh"]), [["push", "-u", "--", "gh", "refs/heads/feat"]]);
   assert.throws(() => syncSteps("publish", "feat", []), /no remote/);
+});
+
+test("publish rejects remotes or branches starting with a dash", () => {
+  assert.deepEqual(syncSteps("publish", "--delete", ["origin"]), []);
+  assert.deepEqual(syncSteps("publish", "feat", ["--upload-pack=evil"]), []);
+  assert.deepEqual(syncSteps("publish", "-f", ["-o"]), []);
+});
+
+test("upstreamOf skips upstreams starting with a dash", () => {
+  assert.deepEqual(upstreamOf(repo({ upstream: "origin/main", ahead: 0 })), ["origin/main"]);
+  assert.deepEqual(upstreamOf(repo({ upstream: "--exec=evil", ahead: 0 })), []);
+  assert.deepEqual(upstreamOf(repo({ upstream: "-n", ahead: 0 })), []);
+  assert.deepEqual(upstreamOf(repo({ upstream: "origin/main", ahead: null })), []);
+  assert.deepEqual(upstreamOf(null), []);
 });
 
 test("no step ever force-pushes", () => {

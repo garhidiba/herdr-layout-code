@@ -44,6 +44,7 @@ export function createMover({ run, panes, spaces, viewerOf = () => null, remembe
     if (!from || into === from.tab || (into ? !PLACES[place] : place !== "tab")) return false;
     const viewer = terminal ? null : viewerOf(from.pane);
     if (!terminal && !viewer?.file) return stop("Can't move this viewer: its file isn't known yet. Click into it and try again.");
+    if (!terminal && viewer?.dirty) return stop("Save before moving this viewer.");
     // Beside `beside` (the pane a drag was dropped on), else the target tab's focused pane, else its last one; a new
     // tab only for a pane that shares its tab.
     const there = into ? panes().filter(p => p.tab === into) : [];

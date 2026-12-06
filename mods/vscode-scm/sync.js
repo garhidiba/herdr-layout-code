@@ -25,8 +25,12 @@ export function syncSteps(kind, branch, remotes = []) {
   if (kind !== "publish") return [];
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) throw new Error("This repository has no remote to publish to. Add one with `git remote add`.");
-  return [["push", "-u", remote, branch]];
+  if (!branch || remote.startsWith("-") || branch.startsWith("-")) return [];
+  return [["push", "-u", "--", remote, `refs/heads/${branch}`]];
 }
+
+// The upstream revision for `git log` / `vscode-core repo`, skipping values that start with `-` (option injection).
+export const upstreamOf = (repo) => (repo?.ahead !== null && typeof repo?.upstream === "string" && repo.upstream && !repo.upstream.startsWith("-") ? [repo.upstream] : []);
 
 // git's own output with a hint for the failures people hit: a rejected push, a credential git could not ask for.
 export function syncError(text) {

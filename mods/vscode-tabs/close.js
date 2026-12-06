@@ -33,13 +33,21 @@ export const signalCommand = (pid) => ["sh", ["-c", SIGNAL_SCRIPT, "close", Stri
 // the next, as VS Code asks one file at a time; Cancel keeps that tab and goes on. `requestClose(terminal)` sends the
 // request (true when sent); `sleep(ms)` waits. An editor that neither asks nor ends within ANSWER_MS (hung, or an old
 // one without the request) gets tab.close. A tab already being closed is skipped.
-export function createTabCloser({ run, panes, requestClose, now = Date.now }) {
+export function createTabCloser({ run, panes, requestClose, viewerFiles = () => null, fail = () => {}, now = Date.now }) {
   const pending = new Set();
   async function closeOne(args, sleep) {
     const mine = panes().filter(p => p.tab === args.id);
     if (!mine.length || pending.has(args.id)) return; // gone meanwhile, or already asked
     const editor = mine.find(p => p.terminal && isUnsaved(p));
-    if (!editor) return run("tab.close", args);
+    if (!editor) {
+      const files = viewerFiles() ?? {};
+      if (mine.some(p => p.mod === "vscode-viewer" && files[p.pane]?.dirty)) {
+        run("tab.select", { id: args.id });
+        fail("Save before closing this viewer.");
+        return;
+      }
+      return run("tab.close", args);
+    }
     pending.add(args.id);
     let ended = false; // the editor saved or discarded and ended: the tab may hold more panes (move.js), so on to them
     try {

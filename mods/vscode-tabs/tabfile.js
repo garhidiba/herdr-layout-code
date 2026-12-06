@@ -51,9 +51,9 @@ export function editorTitleState(title) {
 // A pane (panes() row) running an editor with unsaved changes, its close dialog asking or not.
 export const isUnsaved = (p) => ["dirty", "closing"].includes(editorTitleState(p?.title));
 
-// The tabs of `space` whose editor has unsaved changes (VS Code's dirty editors), from panes() alone: the tab bar
-// reads it on every render.
-export function dirtyTabs(space, panes) {
+// The tabs of `space` whose editor or viewer has unsaved changes (VS Code's dirty editors): the tab bar reads it on
+// every render.
+export function dirtyTabs(space, panes, viewerFiles = null) {
   const tabs = new Set((space?.tabs ?? []).map(t => t.id));
-  return new Set(panes.filter(p => tabs.has(p.tab) && p.terminal && isUnsaved(p)).map(p => p.tab));
+  return new Set(panes.filter(p => tabs.has(p.tab) && ((p.terminal && isUnsaved(p)) || (p.mod === "vscode-viewer" && viewerFiles?.[p.pane]?.dirty))).map(p => p.tab));
 }

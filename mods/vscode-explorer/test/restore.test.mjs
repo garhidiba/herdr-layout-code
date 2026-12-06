@@ -52,6 +52,8 @@ test("shells by syntax", () => {
   assert.equal(shellOf({ foreground: { name: "pwsh.exe" } }), "powershell");
   assert.equal(shellOf({ foreground: { name: "bash.exe" } }), "posix", "Git Bash");
   assert.equal(shellOf({ argv: ["-zsh"] }), "posix", "a login shell's argv[0]");
+  assert.equal(shellOf({ foreground: { name: "fish" } }), "fish");
+  assert.equal(shellOf({ argv: ["/opt/homebrew/bin/fish"] }), "fish");
   assert.equal(shellOf({ foreground: { name: "cmd.exe" } }), null);
 });
 
@@ -73,6 +75,10 @@ test("a shell running something waits; one we can't type into is forgotten", () 
   assert.deepEqual(restoreStep(zsh({ foreground: { name: "vim", pid: 900 } })), { action: "wait" });
   assert.deepEqual(restoreStep(zsh({ foreground: null })), { action: "wait" });
   assert.deepEqual(restoreStep(zsh({ argv: ["cmd.exe"], foreground: { name: "cmd.exe", pid: 734 } })), { action: "forget" });
+  for (const bad of ["/p/a\nrm -rf /", "/p/a\rb.ts", "/p/a\x1b[0m.ts", "/p/a\x00b.ts", "/p/a\x7fb.ts"]) {
+    assert.deepEqual(restoreStep(zsh({ labels: labelsOf(bad, LOCAL) })), { action: "forget" }, `control char in file: ${JSON.stringify(bad)}`);
+    assert.deepEqual(restoreStep(zsh({ labels: labelsOf("/p/a.ts", `/h/${bad}/vsedit.sh`) })), { action: "forget" }, `control char in launcher: ${JSON.stringify(bad)}`);
+  }
 });
 
 test("the relaunch line starts the launcher as tab.new did, with --os only on another machine", () => {
@@ -81,6 +87,8 @@ test("the relaunch line starts the launcher as tab.new did, with --os only on an
   assert.equal(relaunchCommand({ file: "C:\\p\\Bob's a.ts", launcher: WIN, shell: "powershell" }, "mac"),
     `& 'powershell' '-NoProfile' '-ExecutionPolicy' 'Bypass' '-File' '${WIN}' 'C:\\p\\Bob''s a.ts' '--close-on-exit' '--os' 'mac'`);
   assert.equal(relaunchCommand({ file: "C:\\p\\a.ts", launcher: WIN, shell: "posix" }, "mac").slice(0, 19), "exec 'powershell' '", "Git Bash");
+  assert.equal(relaunchCommand({ file: "/p/it's\\a\\.ts", launcher: LOCAL, shell: "fish" }), `exec 'sh' '${LOCAL}' '/p/it\\'s\\\\a\\\\.ts' '--close-on-exit'`);
+  assert.equal(relaunchCommand({ file: "/p/a\\'b.ts", launcher: UNIX, shell: "fish" }, "mac"), `exec 'sh' '${UNIX}' '/p/a\\\\\\'b.ts' '--close-on-exit' '--os' 'mac'`);
 });
 
 test("the POSIX relaunch line hands the launcher exactly its arguments", () => {

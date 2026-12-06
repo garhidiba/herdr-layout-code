@@ -28,32 +28,38 @@ export function missingLabels(t) {
 }
 
 // Which syntax the terminal's shell takes: "powershell" (Windows PowerShell, pwsh), "posix" (sh, bash (Git Bash too),
-// zsh, fish…), else null.
+// zsh…), "fish", else null.
 export function shellOf(t) {
   const name = String(t?.foreground?.name ?? t?.argv?.[0] ?? "").split(/[\\/]/).pop().toLowerCase().replace(/^-/, "").replace(/\.exe$/, "");
-  return /^(pwsh|powershell)$/.test(name) ? "powershell" : /^(sh|bash|zsh|dash|ksh|mksh|ash|fish)$/.test(name) ? "posix" : null;
+  return /^(pwsh|powershell)$/.test(name) ? "powershell"
+    : name === "fish" ? "fish"
+    : /^(sh|bash|zsh|dash|ksh|mksh|ash)$/.test(name) ? "posix" : null;
 }
 
+const CONTROL = /[\x00-\x1f\x7f]/;
 // What to do with a labelled terminal (`hc get --json`): null = nothing (the editor still runs, it was brought back
 // already, or it isn't one of ours); "wait" = something runs in its shell (rc files may still be loading); "forget" =
-// a shell we can't type into; "relaunch" with { file, launcher, shell }.
+// a shell we can't type into (or a label with control characters); "relaunch" with { file, launcher, shell }.
 export function restoreStep(t) {
   const labels = t?.labels ?? {}, file = labels[FILE_LABEL], launcher = labels[LAUNCHER_LABEL];
   if (t?.state !== "live" || labels[RESTORE_LABEL] !== "1" || !file || !launcher) return null;
   if (launcherOf(t.argv) || String(labels[RESTORED_LABEL] ?? "").split(" ")[0] === String(t.pid)) return null;
+  if (CONTROL.test(file) || CONTROL.test(launcher)) return { action: "forget" };
   if (!t.foreground || t.foreground.pid !== t.pid) return { action: "wait" };
   const shell = shellOf(t);
   return shell ? { action: "relaunch", file, launcher, shell } : { action: "forget" };
 }
 
 const shQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+const fishQuote = (s) => `'${String(s).replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 // The line typed into the shell: the launcher as paths.js launcherArgv starts it, the file, --close-on-exit (the tab
 // closes with the editor, as before) and, on another machine, --os (this keyboard's keys). Its settings are the copies
-// written there at the last launch. POSIX shells `exec` it (as tab.new did); PowerShell runs it with `&` and
+// written there at the last launch. POSIX shells and fish `exec` it (as tab.new did); PowerShell runs it with `&` and
 // vsedit.ps1 ends the terminal afterwards.
 export function relaunchCommand({ file, launcher, shell }, os = null) {
   const start = launcherArgv(launcher), argv = [...(start[0] === "exec" ? start.slice(1) : start), file, "--close-on-exit", ...(os ? ["--os", os] : [])];
-  return shell === "powershell" ? `& ${argv.map(psQuote).join(" ")}` : `exec ${argv.map(shQuote).join(" ")}`;
+  if (shell === "powershell") return `& ${argv.map(psQuote).join(" ")}`;
+  return `exec ${argv.map(shell === "fish" ? fishQuote : shQuote).join(" ")}`;
 }
 
 // [program, args] exiting 0 when the file and the launcher are both there (1 when not), on the machine they are on.

@@ -218,5 +218,7 @@ test("the dirty tabs are the ones whose editor's title has the ●, in this spac
     { pane: "p9", tab: "elsewhere", terminal: "t9", title: "● c.ts — vsedit" },
   ];
   assert.deepEqual([...dirtyTabs({ ...space, tabs: mixed }, titled)], ["b", "d"]);
+  assert.deepEqual([...dirtyTabs({ ...space, tabs: mixed }, titled, { p3: { file: "/p/sheet.csv", dirty: true } })], ["b", "c", "d"]);
+  assert.deepEqual([...dirtyTabs({ ...space, tabs: mixed }, titled, { p3: { file: "/p/sheet.csv", dirty: false } })], ["b", "d"]);
   assert.deepEqual([...dirtyTabs(null, titled)], []);
 });
