@@ -382,10 +382,12 @@ pub fn by_id(id: &str) -> Option<&'static Command> {
 
 /// "shift+cmd+k" -> (["shift", "cmd"], "k"); the key itself may be "+" ("ctrl++").
 fn split(step: &str) -> (Vec<&str>, &str) {
-    let i = if step.len() > 1 { step[..step.len() - 1].rfind('+') } else { None };
-    match i {
-        Some(i) => (step[..i].split('+').collect(), &step[i + 1..]),
-        None => (vec![], step),
+    if let Some(mods) = step.strip_suffix("++") {
+        return (if mods.is_empty() { vec![] } else { mods.split('+').collect() }, "+");
+    }
+    match step.rsplit_once('+') {
+        Some((mods, key)) if !key.is_empty() => (mods.split('+').collect(), key),
+        _ => (vec![], step),
     }
 }
 
@@ -704,5 +706,14 @@ mod tests {
         assert!(parse_text(Some("{}")).1.is_some());
         assert_eq!(parse_text(Some("// c\n[{\"key\":\"f5\",\"command\":\"undo\"},]")).0.len(), 1);
         assert_eq!(parse_text(None), (vec![], None));
+    }
+
+    #[test]
+    fn split_handles_plus_and_non_ascii_keys_without_panicking() {
+        assert_eq!(split("ctrl++"), (vec!["ctrl"], "+"));
+        assert_eq!(split("+"), (vec![], "+"));
+        assert_eq!(split("cmd+한"), (vec!["cmd"], "한"));
+        assert_eq!(split("한"), (vec![], "한"));
+        assert_eq!(normalize("cmd+한"), "cmd+한");
     }
 }

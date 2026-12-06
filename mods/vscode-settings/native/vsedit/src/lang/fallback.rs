@@ -80,8 +80,14 @@ pub fn formatter_for(file: &Path, scope: Option<&str>, root: &Path) -> Option<(P
     if !prettier_file(file) {
         return None;
     }
-    let local = [root.join("node_modules/.bin/prettier"), file.parent().unwrap_or(root).join("node_modules/.bin/prettier")];
-    let p = local.into_iter().find(|p| p.is_file()).or_else(|| which("prettier"))?;
+    let local = if super::trust_local_tools() {
+        [root.join("node_modules/.bin/prettier"), file.parent().unwrap_or(root).join("node_modules/.bin/prettier")]
+            .into_iter()
+            .find(|p| p.is_file())
+    } else {
+        None
+    };
+    let p = local.or_else(|| which("prettier"))?;
     Some((p, vec!["--stdin-filepath".into(), file.to_string_lossy().into_owned()]))
 }
 
@@ -143,5 +149,43 @@ mod tests {
         assert_eq!((got[0].file.clone(), got[0].line, got[0].col), (PathBuf::from("/p/a.go"), 2, 15));
         let occ = word_occurrences(&["a ab a".into()], "a", "b");
         assert_eq!(occ.iter().map(|e| e.start.col).collect::<Vec<_>>(), [0, 5]);
+    }
+
+    #[test]
+    fn formatter_ignores_local_prettier_unless_trusted() {
+        let _env = crate::inline::test_env_lock();
+        let dir = std::env::temp_dir().join(format!("vsedit-prettier-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join("node_modules/.bin/prettier");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, "#!/bin/sh\n").unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "const x = 1;\n").unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, "{}").unwrap();
+
+        let prev_trust = std::env::var_os("VSEDIT_TRUST_LOCAL");
+        let prev_settings = std::env::var_os("VSEDIT_SETTINGS");
+        std::env::remove_var("VSEDIT_TRUST_LOCAL");
+        std::env::set_var("VSEDIT_SETTINGS", &settings);
+
+        assert_ne!(formatter_for(&file, None, &dir).map(|(p, _)| p).as_deref(), Some(local.as_path()));
+
+        std::env::set_var("VSEDIT_TRUST_LOCAL", "1");
+        assert_eq!(formatter_for(&file, None, &dir).map(|(p, _)| p).as_deref(), Some(local.as_path()));
+        std::env::remove_var("VSEDIT_TRUST_LOCAL");
+
+        std::fs::write(&settings, r#"{"security.workspace.trustLocalTools": true}"#).unwrap();
+        assert_eq!(formatter_for(&file, None, &dir).map(|(p, _)| p).as_deref(), Some(local.as_path()));
+
+        match prev_trust {
+            Some(v) => std::env::set_var("VSEDIT_TRUST_LOCAL", v),
+            None => std::env::remove_var("VSEDIT_TRUST_LOCAL"),
+        }
+        match prev_settings {
+            Some(v) => std::env::set_var("VSEDIT_SETTINGS", v),
+            None => std::env::remove_var("VSEDIT_SETTINGS"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

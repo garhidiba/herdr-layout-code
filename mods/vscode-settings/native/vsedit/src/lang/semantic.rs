@@ -38,7 +38,7 @@ pub fn apply_delta(prev: &[u32], edits: &Value) -> Vec<u32> {
     list.sort_by_key(|e| std::cmp::Reverse(e["start"].as_u64().unwrap_or(0)));
     for e in list {
         let start = (e["start"].as_u64().unwrap_or(0) as usize).min(out.len());
-        let end = (start + e["deleteCount"].as_u64().unwrap_or(0) as usize).min(out.len());
+        let end = start.saturating_add(e["deleteCount"].as_u64().unwrap_or(0) as usize).min(out.len());
         let data: Vec<u32> = e["data"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|v| v as u32).collect();
         out.splice(start..end, data);
     }
@@ -166,9 +166,9 @@ impl SemanticTheme {
         let mut out: Vec<Vec<Span>> = vec![vec![]; lines.len()];
         for &(line, start, len, ty, bits) in &tokens.items {
             let (Some(text), Some(name)) = (lines.get(line), tokens.types.get(ty)) else { continue };
-            let mods: Vec<&str> = tokens.modifiers.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, m)| m.as_str()).collect();
+            let mods: Vec<&str> = tokens.modifiers.iter().enumerate().filter(|&(i, _)| i < 32 && bits & (1u32 << i) != 0).map(|(_, m)| m.as_str()).collect();
             if let Some((fg, style)) = self.style(name, &mods, language) {
-                out[line].push(Span { start: byte_of(text, start), end: byte_of(text, start + len), fg, style });
+                out[line].push(Span { start: byte_of(text, start), end: byte_of(text, start.saturating_add(len)), fg, style });
             }
         }
         out
@@ -255,5 +255,22 @@ mod tests {
         let spans = st.spans(&t, &lines, "rust");
         let got: Vec<(usize, usize, &str, u32)> = spans[0].iter().map(|s| (s.start, s.end, s.fg.as_str(), s.style)).collect();
         assert_eq!(got, [(4, 7, "#ff0000", 0), (10, 11, "#61afef", 2), (12, 13, "#00ff00", 1)], "byte offsets; `let` (a plain variable) keeps its TextMate color");
+    }
+
+    #[test]
+    fn delta_delete_count_and_many_modifiers_do_not_overflow() {
+        let d = apply_delta(&[1, 2, 3], &json!([{ "start": 1, "deleteCount": u64::MAX, "data": [9] }]));
+        assert_eq!(d, [1, 9]);
+        let theme = json!({
+            "semanticHighlighting": true,
+            "colors": { "editor.foreground": "#abb2bf" },
+            "semanticTokenColors": { "variable": "#ff0000" },
+            "tokenColors": []
+        });
+        let mut st = SemanticTheme::of(&theme).unwrap();
+        let modifiers: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        let t = Tokens { types: vec!["variable".into()], modifiers, items: vec![(0, 0, 1, 0, 1)] };
+        let spans = st.spans(&t, &["x".into()], "rust");
+        assert_eq!(spans[0].len(), 1);
     }
 }

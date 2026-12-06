@@ -13,18 +13,20 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The project's typescript first (walking up to the root), then the one behind `tsserver` on PATH.
+/// The project's typescript when local tools are trusted (walking up to the root), else `tsserver` on PATH.
 pub fn find_tsserver(file: &Path, root: &Path) -> Option<PathBuf> {
-    let mut d = file.parent();
-    while let Some(dir) = d {
-        let f = dir.join("node_modules/typescript/lib/tsserver.js");
-        if f.is_file() {
-            return Some(f);
+    if super::trust_local_tools() {
+        let mut d = file.parent();
+        while let Some(dir) = d {
+            let f = dir.join("node_modules/typescript/lib/tsserver.js");
+            if f.is_file() {
+                return Some(f);
+            }
+            if dir == root {
+                break;
+            }
+            d = dir.parent();
         }
-        if dir == root {
-            break;
-        }
-        d = dir.parent();
     }
     let real = std::fs::canonicalize(crate::term::which("tsserver")?).ok()?;
     let lib = real.parent()?.join("../lib/tsserver.js");
@@ -402,5 +404,43 @@ mod tests {
             { "start": { "line": 1, "offset": 1 }, "text": "hint", "category": "suggestion" }]));
         assert_eq!((d[0].start, d[0].code, d[0].source.as_str(), d[1].severity), (p16(5, 6), Some(2322), "ts(2322)", 4));
         assert!(empty_answer("No content available."));
+    }
+
+    #[test]
+    fn find_tsserver_ignores_local_node_modules_unless_trusted() {
+        let _env = crate::inline::test_env_lock();
+        let dir = std::env::temp_dir().join(format!("vsedit-ts-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join("node_modules/typescript/lib/tsserver.js");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, "// local").unwrap();
+        let file = dir.join("a.ts");
+        std::fs::write(&file, "const x = 1;\n").unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, "{}").unwrap();
+
+        let prev_trust = std::env::var_os("VSEDIT_TRUST_LOCAL");
+        let prev_settings = std::env::var_os("VSEDIT_SETTINGS");
+        std::env::remove_var("VSEDIT_TRUST_LOCAL");
+        std::env::set_var("VSEDIT_SETTINGS", &settings);
+
+        assert_ne!(find_tsserver(&file, &dir).as_deref(), Some(local.as_path()));
+
+        std::env::set_var("VSEDIT_TRUST_LOCAL", "1");
+        assert_eq!(find_tsserver(&file, &dir).as_deref(), Some(local.as_path()));
+        std::env::remove_var("VSEDIT_TRUST_LOCAL");
+
+        std::fs::write(&settings, r#"{"security.workspace.trustLocalTools": true}"#).unwrap();
+        assert_eq!(find_tsserver(&file, &dir).as_deref(), Some(local.as_path()));
+
+        match prev_trust {
+            Some(v) => std::env::set_var("VSEDIT_TRUST_LOCAL", v),
+            None => std::env::remove_var("VSEDIT_TRUST_LOCAL"),
+        }
+        match prev_settings {
+            Some(v) => std::env::set_var("VSEDIT_SETTINGS", v),
+            None => std::env::remove_var("VSEDIT_SETTINGS"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

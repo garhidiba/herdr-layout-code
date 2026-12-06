@@ -51,7 +51,7 @@ const TIMEOUT_S: u32 = 20;
 pub const EXCLUDE: &[&str] = &[
     ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.asc", "*.gpg", "id_rsa*", "id_dsa*", "id_ecdsa*",
     "id_ed25519*", "*.ppk", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", "credentials", "credentials.*", "secrets.*", "*.secret", "*.secrets",
-    "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/github-copilot/**",
+    "vscode-secrets.json", "*-secrets.json", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/github-copilot/**",
 ];
 /// Template tokens of the FIM models (Qwen, StarCoder, DeepSeek, Codestral, Code Llama) that never belong in a reply.
 const FIM_TOKENS: &[&str] = &[
@@ -275,34 +275,96 @@ pub fn via_desktop(cfg: Config, enabled: Option<bool>) -> Config {
 
 /// A glob (`*`, `?`, `**` across folders) against `s`, case-insensitive.
 pub fn glob(p: &str, s: &str) -> bool {
-    fn go(p: &[char], s: &[char]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some('*') if p.get(1) == Some(&'*') => {
-                let rest = if p.get(2) == Some(&'/') { &p[3..] } else { &p[2..] };
-                (0..=s.len()).any(|i| go(rest, &s[i..]))
-            }
-            Some('*') => (0..=s.len()).take_while(|i| *i == 0 || s[i - 1] != '/').any(|i| go(&p[1..], &s[i..])),
-            Some('?') => s.first().is_some_and(|c| *c != '/') && go(&p[1..], &s[1..]),
-            Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
+    enum Tok {
+        StarStar,
+        Star,
+        Any,
+        Lit(char),
+    }
+    let pc: Vec<char> = p.to_lowercase().chars().collect();
+    let sc: Vec<char> = s.to_lowercase().chars().collect();
+    let mut toks = Vec::with_capacity(pc.len());
+    let mut i = 0;
+    while i < pc.len() {
+        if pc[i] == '*' && pc.get(i + 1) == Some(&'*') {
+            toks.push(Tok::StarStar);
+            i += if pc.get(i + 2) == Some(&'/') { 3 } else { 2 };
+        } else if pc[i] == '*' {
+            toks.push(Tok::Star);
+            i += 1;
+        } else if pc[i] == '?' {
+            toks.push(Tok::Any);
+            i += 1;
+        } else {
+            toks.push(Tok::Lit(pc[i]));
+            i += 1;
         }
     }
-    let lower = |t: &str| t.to_lowercase().chars().collect::<Vec<char>>();
-    go(&lower(p), &lower(s))
+    let n = sc.len();
+    let mut dp = vec![false; n + 1];
+    dp[0] = true;
+    for tok in toks {
+        let mut next = vec![false; n + 1];
+        match tok {
+            Tok::StarStar => {
+                let mut seen = false;
+                for j in 0..=n {
+                    if dp[j] {
+                        seen = true;
+                    }
+                    next[j] = seen;
+                }
+            }
+            Tok::Star => {
+                let mut seen = false;
+                for j in 0..=n {
+                    if dp[j] {
+                        seen = true;
+                    }
+                    next[j] = seen;
+                    if j < n && sc[j] == '/' {
+                        seen = false;
+                    }
+                }
+            }
+            Tok::Any => {
+                for j in 0..n {
+                    if dp[j] && sc[j] != '/' {
+                        next[j + 1] = true;
+                    }
+                }
+            }
+            Tok::Lit(c) => {
+                for j in 0..n {
+                    if dp[j] && sc[j] == c {
+                        next[j + 1] = true;
+                    }
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[n]
 }
 
-/// True when the file matches a deny pattern: a name pattern against the file name, a path pattern against the path.
-pub fn denied(file: &Path, patterns: &[String]) -> bool {
-    let full = file.to_string_lossy();
-    let base = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+fn denied_path(file: &Path, patterns: &[String]) -> bool {
+    let full = file.to_string_lossy().replace('\\', "/");
+    let base = full.rsplit('/').next().unwrap_or("");
     patterns.iter().any(|p| {
+        let p = p.replace('\\', "/");
         if p.contains('/') {
-            let p = if p.starts_with('/') || p.starts_with("**") { p.clone() } else { format!("**/{p}") };
+            let p = if p.starts_with('/') || p.starts_with("**") { p } else { format!("**/{p}") };
             glob(&p, &full)
         } else {
-            glob(p, &base)
+            glob(&p, base)
         }
     })
+}
+
+/// True when the file matches a deny pattern: checks both the given path (with `\` normalized to `/`)
+/// and its canonicalized target (so symlinks to secret files are also denied).
+pub fn denied(file: &Path, patterns: &[String]) -> bool {
+    denied_path(file, patterns) || std::fs::canonicalize(file).is_ok_and(|real| denied_path(&real, patterns))
 }
 
 /// VS Code's rule: a suggestion only where the rest of the line is blank or closing characters (not inside a word).
@@ -984,7 +1046,10 @@ fn quoted(s: &str) -> String {
 
 /// Starts curl POSTing `req` (its config on stdin, so headers never show in `ps`); `stream`: its output unbuffered.
 fn curl(req: &Request, cancel: &Cancel, stream: bool) -> Result<std::process::Child, Option<String>> {
-    let mut config = format!("url = {}\nrequest = \"POST\"\nsilent\nshow-error\nmax-time = {TIMEOUT_S}\nwrite-out = \"\\n%{{http_code}}\"\n", quoted(&req.url));
+    let mut config = format!(
+        "url = {}\nrequest = \"POST\"\nproto = \"=http,https\"\nproto-redir = \"=http,https\"\nsilent\nshow-error\nmax-time = {TIMEOUT_S}\nwrite-out = \"\\n%{{http_code}}\"\n",
+        quoted(&req.url)
+    );
     if stream {
         config += "no-buffer\n";
     }
@@ -1652,5 +1717,27 @@ mod tests {
         assert!(!via_desktop(config(&off, |_| true), off.enabled).enabled);
         let turned_off = normalize(&json!({ "editor.inlineSuggest.enabled": false }));
         assert!(!via_desktop(config(&turned_off, |_| true), turned_off.enabled).enabled);
+    }
+
+    #[test]
+    fn denied_handles_backslashes_secrets_json_symlinks_and_glob_is_polynomial() {
+        let pats: Vec<String> = EXCLUDE.iter().map(|s| s.to_string()).collect();
+        assert!(denied(Path::new(r"C:\Users\u\.ssh\config"), &pats));
+        assert!(denied(Path::new("/home/u/.config/herdr-app/vscode-secrets.json"), &pats));
+        assert!(denied(Path::new("/tmp/prod-secrets.json"), &pats));
+        assert!(!glob(&format!("{}b", "*".repeat(30)), &"a".repeat(60)));
+        assert!(!glob(&format!("{}b", "**".repeat(20)), &"a/".repeat(40)));
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("vsedit-denied-sym-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let secret = dir.join(".env");
+            let link = dir.join("harmless.ts");
+            std::fs::write(&secret, "SECRET=1\n").unwrap();
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(denied(&link, &pats), "symlink to .env must be denied");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -28,12 +28,25 @@ fn herdr_app() -> Option<(String, PathBuf)> {
     Some((std::env::var("HC_TERMINAL_ID").ok()?, crate::term::which("herdr-app")?))
 }
 
-/// HTML: Open in Default Browser's program and its arguments before the file, per platform.
-pub fn opener(os: &str) -> &'static [&'static str] {
+fn ps_encoded_open(file: &str) -> String {
+    let quoted = format!("'{}'", file.replace('\'', "''"));
+    let script = format!("Start-Process -LiteralPath {quoted}");
+    let utf16le: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    crate::term::base64(&utf16le)
+}
+
+/// HTML: Open in Default Browser's program and its arguments for `file`, per platform.
+pub fn opener(os: &str, file: &str) -> Vec<String> {
     match os {
-        "macos" => &["open"],
-        "windows" => &["cmd", "/c", "start", ""],
-        _ => &["xdg-open"],
+        "macos" => vec!["open".into(), file.into()],
+        "windows" => vec![
+            "powershell".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-EncodedCommand".into(),
+            ps_encoded_open(file),
+        ],
+        _ => vec!["xdg-open".into(), file.into()],
     }
 }
 
@@ -41,9 +54,9 @@ pub fn opener(os: &str) -> &'static [&'static str] {
 /// this computer's) or when the opener is missing.
 pub fn open_in_browser(file: &str) -> Result<(), String> {
     herdr_app().ok_or("Open in Browser: only for files on this computer")?;
-    let [cmd, args @ ..] = opener(std::env::consts::OS) else { unreachable!() };
-    let argv: Vec<&str> = args.iter().copied().chain([file]).collect();
-    crate::errorpage::launch(cmd, &argv).then_some(()).ok_or(format!("Open in Browser: {cmd} not found"))
+    let argv = opener(std::env::consts::OS, file);
+    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    crate::errorpage::launch(&argv[0], &args).then_some(()).ok_or(format!("Open in Browser: {} not found", argv[0]))
 }
 
 /// The local viewer panes that show `file`, from shared.json's text (anything unreadable: none).
@@ -184,8 +197,13 @@ mod tests {
 
     #[test]
     fn the_browser_opener_is_the_platforms() {
-        assert_eq!(opener("macos"), ["open"]);
-        assert_eq!(opener("linux"), ["xdg-open"]);
-        assert_eq!(opener("windows"), ["cmd", "/c", "start", ""]);
+        assert_eq!(opener("macos", "/a/b.html"), ["open", "/a/b.html"]);
+        assert_eq!(opener("linux", "/a/b.html"), ["xdg-open", "/a/b.html"]);
+        let path = r"C:\tmp\a & b | %TEMP%'c.html";
+        let win = opener("windows", path);
+        assert_eq!(&win[..4], ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+        let expected_script = r"Start-Process -LiteralPath 'C:\tmp\a & b | %TEMP%''c.html'";
+        let expected_b64 = crate::term::base64(&expected_script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        assert_eq!(win[4], expected_b64);
     }
 }

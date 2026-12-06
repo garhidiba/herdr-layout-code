@@ -330,7 +330,11 @@ impl Lsp {
         let params = &m["params"];
         let result = match m["method"].as_str().unwrap_or("") {
             "workspace/configuration" => Value::Array(params["items"].as_array().into_iter().flatten().map(|_| json!({})).collect()),
-            "workspace/applyEdit" => json!({ "applied": apply_edit(workspace_edit(&params["edit"])) }),
+            "workspace/applyEdit" => {
+                let ws = workspace_edit(&params["edit"]);
+                let allowed = ws.iter().all(|(file, _)| in_workspace(&self.root, file));
+                json!({ "applied": allowed && apply_edit(ws) })
+            }
             "workspace/workspaceFolders" => json!([{ "uri": uri(&self.root), "name": self.root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default() }]),
             "client/registerCapability" => {
                 if let Some(c) = self.caps.lock().unwrap().as_mut() {
@@ -546,6 +550,26 @@ fn numbers(v: &Value) -> Vec<u32> {
     v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| n as u32).collect()
 }
 
+/// True when `file` resolves inside `root` (following symlinks via `canonicalize` so escapes are blocked).
+pub(crate) fn in_workspace(root: &Path, file: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else { return false };
+    let abs = if file.is_relative() { root.join(file) } else { file.to_path_buf() };
+    if let Ok(real) = std::fs::canonicalize(&abs) {
+        return real.starts_with(&root);
+    }
+    let mut cur = abs.as_path();
+    while let Some(parent) = cur.parent() {
+        if cur.file_name().is_none() {
+            return false;
+        }
+        if let Ok(real_parent) = std::fs::canonicalize(parent) {
+            return real_parent.starts_with(&root);
+        }
+        cur = parent;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,5 +600,29 @@ mod tests {
         assert_eq!(hover_text(&json!([{ "language": "rust", "value": "fn f()" }, "doc"])), "```rust\nfn f()\n```\n\ndoc");
         let d = diagnostics_of(&json!({ "diagnostics": [{ "range": r(0, 1), "message": "bad", "severity": 2, "source": "rustc", "code": "E1" }, { "range": r(0, 1), "message": "" }] }));
         assert_eq!((d.len(), d[0].severity, d[0].source.as_str()), (1, 2, "rustc(E1)"));
+    }
+
+    #[test]
+    fn in_workspace_blocks_paths_and_symlinks_outside_root() {
+        let base = std::env::temp_dir().join(format!("vsedit-lsp-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("ws");
+        let outside = base.join("outside.txt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+        let inside = root.join("ok.rs");
+        std::fs::write(&inside, "fn main() {}").unwrap();
+
+        assert!(in_workspace(&root, &inside));
+        assert!(in_workspace(&root, &root.join("new_file.rs")));
+        assert!(!in_workspace(&root, &outside));
+        assert!(!in_workspace(&root, &root.join("../outside.txt")));
+        #[cfg(unix)]
+        {
+            let link = root.join("escape.rs");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(!in_workspace(&root, &link));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

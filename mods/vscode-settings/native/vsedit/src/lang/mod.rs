@@ -427,6 +427,18 @@ pub fn git_root(file: &Path) -> PathBuf {
     crate::term::git_root(file).unwrap_or_else(|| file.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
+/// Local workspace binaries (`node_modules`) are untrusted unless explicitly opted in via
+/// `VSEDIT_TRUST_LOCAL=1` or `security.workspace.trustLocalTools == true`.
+pub(crate) fn trust_local_tools() -> bool {
+    if std::env::var("VSEDIT_TRUST_LOCAL").ok().as_deref() == Some("1") {
+        return true;
+    }
+    crate::settings::read_raw(&crate::settings::settings_file())
+        .get("security.workspace.trustLocalTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// Runs a program to completion with a 10 s timeout: (exit code, stdout, stderr); -1 when it couldn't run.
 pub fn run(cmd: &str, args: &[&str], cwd: &Path, input: Option<&str>) -> (i32, String, String) {
     let path = std::env::join_paths(crate::term::search_path()).unwrap_or_default();

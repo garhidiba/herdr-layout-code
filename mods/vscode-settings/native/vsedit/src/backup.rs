@@ -39,14 +39,37 @@ fn now_ms() -> f64 {
 
 /// Synchronous: it runs right before the process ends. `cursor` is (line, UTF-16 col).
 pub fn write(file: &Path, text: &str, cursor: (usize, usize)) -> std::io::Result<()> {
+    use std::io::Write;
     let st = disk_stamp(file);
+    let dir = backup_dir();
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
     let out = backup_file(file);
-    let tmp = out.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::create_dir_all(backup_dir())?;
+    let tmp = out.with_extension(format!("json.{}.{}.tmp", std::process::id(), crate::file::random_suffix()));
     let v = json!({ "path": file.to_string_lossy(), "text": text, "cursor": { "line": cursor.0, "col": cursor.1 }, "time": now_ms() as u64,
         "mtimeMs": st.map(|s| s.mtime_ms), "size": st.map(|s| s.size) });
-    fs::write(&tmp, v.to_string())?;
-    fs::rename(&tmp, &out)
+    let result = (|| {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(v.to_string().as_bytes())?;
+        drop(f);
+        fs::rename(&tmp, &out)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub struct Backup {
@@ -101,5 +124,29 @@ mod tests {
     fn the_hash_matches_main_js() {
         // node -e 'let h=5381;for(const c of "/tmp/a.txt")h=(h*33^c.charCodeAt(0))>>>0;console.log(h.toString(36))'
         assert_eq!(path_hash("/tmp/a.txt"), "1c9ga7v");
+    }
+
+    #[test]
+    fn write_uses_restricted_permissions_for_dir_and_file() {
+        let _env = crate::inline::test_env_lock();
+        let dir = std::env::temp_dir().join(format!("vsedit-backup-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let prev = std::env::var_os("VSEDIT_BACKUPS");
+        std::env::set_var("VSEDIT_BACKUPS", &dir);
+        let target = dir.join("unsaved.txt");
+        write(&target, "secret draft", (0, 3)).unwrap();
+        let b = read(&target).unwrap();
+        assert_eq!(b.text, "secret draft");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(backup_file(&target)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        match prev {
+            Some(v) => std::env::set_var("VSEDIT_BACKUPS", v),
+            None => std::env::remove_var("VSEDIT_BACKUPS"),
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -156,19 +156,53 @@ pub fn changed_on_disk(file: &Path, known: Option<Stamp>) -> Option<Stamp> {
     (Some(now) != known).then_some(now)
 }
 
+/// Random 16-byte hex suffix for temp files.
+pub(crate) fn random_suffix() -> String {
+    let mut buf = [0u8; 16];
+    #[cfg(unix)]
+    let ok = fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
+    #[cfg(not(unix))]
+    let ok = false;
+    if !ok {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id() as u64;
+        buf[..8].copy_from_slice(&(t ^ pid.rotate_left(17)).to_le_bytes());
+        buf[8..].copy_from_slice(&(n ^ t.rotate_right(13)).to_le_bytes());
+    }
+    let mut out = String::with_capacity(32);
+    for b in buf {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 /// Writes to a temp file next to the target, keeps its mode, then renames over it. Returns the new stamp.
 pub fn save(file: &Path, text: &str) -> io::Result<Stamp> {
+    use std::io::Write;
     let file: PathBuf = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf()); // a symlink keeps pointing at it
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = file.with_file_name(format!(".{name}.vsedit-{}.tmp", std::process::id()));
+    let tmp = file.with_file_name(format!(".{name}.vsedit-{}-{}.tmp", std::process::id(), random_suffix()));
     let result = (|| {
-        fs::write(&tmp, text)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
-        {
+        let existing_mode = {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let existing = fs::metadata(&file).ok().map(|m| m.permissions().mode() & 0o7777);
+            opts.mode(existing.unwrap_or(0o644));
+            existing
+        };
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        if let Some(mode) = existing_mode {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&file).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
         }
+        f.write_all(text.as_bytes())?;
+        drop(f);
         fs::rename(&tmp, &file)
     })();
     if let Err(e) = result {
@@ -201,5 +235,27 @@ mod tests {
         assert_eq!(detect_indent(&lines(&["a", "  b", "  c", "    d"]), fb), Indent { use_tabs: false, size: 2 });
         assert_eq!(detect_indent(&lines(&["\ta", "\tb"]), fb), Indent { use_tabs: true, size: 4 });
         assert_eq!(detect_indent(&lines(&["a"]), Indent { use_tabs: true, size: 8 }), Indent { use_tabs: true, size: 8 });
+    }
+
+    #[test]
+    fn save_preserves_restricted_mode_atomically() {
+        let dir = std::env::temp_dir().join(format!("vsedit-save-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("secret.txt");
+        fs::write(&target, "old\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        save(&target, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

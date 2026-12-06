@@ -14,6 +14,8 @@ use std::time::Duration;
 
 pub type Reply = Result<Value, String>;
 
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 /// `obj` framed for an LSP server's stdin.
 pub fn frame(obj: &Value) -> String {
     let s = obj.to_string();
@@ -34,6 +36,9 @@ pub fn read_frames(r: impl Read, mut on: impl FnMut(Value)) {
         let head = line.trim_end();
         if head.is_empty() {
             let Some(n) = len.take() else { continue };
+            if n > MAX_FRAME_BYTES {
+                return;
+            }
             let mut body = vec![0; n];
             if r.read_exact(&mut body).is_err() {
                 return;
@@ -138,5 +143,13 @@ mod tests {
         let mut got = vec![];
         read_frames(text.as_bytes(), |v| got.push(v));
         assert_eq!(got, vec![json!({ "a": "한" }), json!([1])]);
+    }
+
+    #[test]
+    fn oversized_content_length_frame_aborts_reader() {
+        let text = format!("Content-Length: {}\r\n\r\n{{}}{}", MAX_FRAME_BYTES + 1, frame(&json!([1])));
+        let mut got = vec![];
+        read_frames(text.as_bytes(), |v| got.push(v));
+        assert!(got.is_empty());
     }
 }

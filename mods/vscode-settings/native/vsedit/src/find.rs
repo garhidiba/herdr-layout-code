@@ -152,7 +152,7 @@ pub fn replacement_of(line: &str, m: Hit, query: &str, o: Opts, replace: &str) -
                         if let Some(i) = names.iter().position(|n| n == name) {
                             out.push_str(group(i + 1));
                         }
-                        for _ in 0..k + 2 {
+                        for _ in 0..name.chars().count() + 2 {
                             it.next();
                         }
                     }
@@ -240,5 +240,7 @@ mod tests {
         let m = find_matches(&lines(&[line]), "(\\w+) = (?<n>\\d+)", o, LIMIT).0[0];
         assert_eq!(replacement_of(line, m, "(\\w+) = (?<n>\\d+)", o, "$<n>:$1\\t$&"), "10:width\twidth = 10");
         assert_eq!(replacement_of(line, m, "x", Opts::default(), "$1"), "$1");
+        let m2 = find_matches(&lines(&[line]), "(?<값>\\d+)", o, LIMIT).0[0];
+        assert_eq!(replacement_of(line, m2, "(?<값>\\d+)", o, "$<값>px"), "10px");
     }
 }
