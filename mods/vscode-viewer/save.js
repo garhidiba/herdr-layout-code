@@ -73,11 +73,22 @@ export function plainStderr(text) {
     [...block.matchAll(/<S S="Error">([^<]*)<\/S>/g)].map((m) => unescape(m[1])).join(""));
 }
 
+// True when a local writeTextFile failure is a disk-content mismatch (conflict) rather than an I/O error (EACCES, ENOSPC, ...).
+export function isConflictError(e) {
+  return /\b(conflict|stale|mismatch|modified|changed|expected)\b/i.test(String(e?.message ?? e ?? ""));
+}
+
 // Writes `text` to machine `on`'s file `path` through the local file `tmp` (removed after). Rejects with why.
 export async function saveRemote(exec, writeTextFile, { on, path, text, tmp }) {
+  const dir = tmp.includes("/") ? tmp.slice(0, tmp.lastIndexOf("/")) : "";
+  if (dir) {
+    await exec("mkdir", ["-p", "-m", "700", dir]);
+    await exec("chmod", ["700", dir]).catch(() => {});
+  }
   await exec("rm", ["-f", tmp]);
   try {
     await writeTextFile(tmp, text, null);
+    await exec("chmod", ["600", tmp]).catch(() => {});
     const r = await exec("sh", ["-c", SEND, "herdr-save", on, tmp, ...saveArgv(path, utf8Length(text))], { timeout: 150000 })
       .catch(e => ({ code: -1, stderr: String(e?.message ?? e) }));
     const why = plainStderr(r.stderr).trim().split(/\r?\n/).pop();

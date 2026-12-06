@@ -1,4 +1,5 @@
 // File boundary: decode into lines (remembering EOL and trailing newline), detect indentation, save atomically.
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -68,9 +69,9 @@ function save(file, text) {
   try { file = fs.realpathSync(file); } catch {} // a symlink keeps pointing at the saved file
   let mode = 0o644;
   try { mode = fs.statSync(file).mode & 0o7777; } catch {}
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.vsedit-${process.pid}.tmp`);
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.vsedit-${process.pid}-${crypto.randomBytes(6).toString("hex")}.tmp`);
   try {
-    fs.writeFileSync(tmp, text, { mode });
+    fs.writeFileSync(tmp, text, { flag: "wx", mode });
     fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, file);
   } catch (e) {

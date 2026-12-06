@@ -2122,3 +2122,104 @@ test("SERVERS.json.languageId treats source.json.comments and .jsonc as jsonc", 
   assert.equal(SERVERS.json.languageId("/path/data.json", "source.json"), "json");
   assert.equal(SERVERS.json.languageId("/path/foo.jsonc", "source.json"), "jsonc");
 });
+
+test("S1: findTsserver and formatterFor ignore project node_modules unless VSEDIT_TRUST_LOCAL=1", () => {
+  const { findTsserver } = require("../lang/tsserver.cjs");
+  const { formatterFor } = require("../lang/fallback.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vsedit-trust-"));
+  const file = path.join(dir, "app.ts");
+  const localTs = path.join(dir, "node_modules/typescript/lib/tsserver.js");
+  const localPrettier = path.join(dir, "node_modules/.bin/prettier");
+  fs.mkdirSync(path.dirname(localTs), { recursive: true });
+  fs.mkdirSync(path.dirname(localPrettier), { recursive: true });
+  fs.writeFileSync(localTs, "// untrusted\n");
+  fs.writeFileSync(localPrettier, "#!/bin/sh\necho untrusted\n", { mode: 0o755 });
+  const prevTrust = process.env.VSEDIT_TRUST_LOCAL, prevPath = process.env.PATH;
+  delete process.env.VSEDIT_TRUST_LOCAL;
+  process.env.PATH = "/nonexistent";
+  try {
+    assert.notEqual(findTsserver(file, dir), localTs, "local tsserver is not used by default");
+    assert.notEqual(formatterFor(file, "source.ts", dir)?.[0], localPrettier, "local prettier is not used by default");
+    process.env.VSEDIT_TRUST_LOCAL = "1";
+    assert.equal(findTsserver(file, dir), localTs, "local tsserver is used when opted in");
+    assert.deepEqual(formatterFor(file, "source.ts", dir), [localPrettier, ["--stdin-filepath", file]], "local prettier is used when opted in");
+  } finally {
+    if (prevTrust === undefined) delete process.env.VSEDIT_TRUST_LOCAL; else process.env.VSEDIT_TRUST_LOCAL = prevTrust;
+    process.env.PATH = prevPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("S9: Painter.text, fit, and Editor.paintText sanitize C0, DEL, and C1 control sequences", async () => {
+  const { Painter, fit } = require("../paint.cjs");
+  const P = new Painter();
+  const payload = "a\x1b]52;c;YQ==\x07b\x7fc\x9b31md\x9d52;c;YQ==\x9ce";
+  P.text(payload, "#ffffff", "#000000");
+  const rawText = P.out.replace(/\x1b\[[\d;:]*m/g, "");
+  assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(rawText), false, "Painter.text strips all C0/DEL/C1");
+  const fitted = fit(payload, 40);
+  assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(fitted), false, "fit strips all C0/DEL/C1");
+  const ed = await plainEditor(["x\x9b31my\x9d52;c;z"]);
+  const P2 = new Painter();
+  ed.paintText(P2, ed.lines[0], null, 40, 0, "#000000", () => null, 4);
+  const painted = P2.out.replace(/\x1b\[[\d;:]*m/g, "");
+  assert.equal(/[\x00-\x1f\x7f-\x9f]/.test(painted), false, "paintText never emits raw C1 controls");
+  assert.ok(painted.includes("\ufffd"), "C1 controls render as replacement character");
+});
+
+test("S9: backup.cjs creates 0700 dir and 0600 backup file atomically", () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "vsedit-bkperm-")), "sub");
+  const prev = process.env.VSEDIT_BACKUPS;
+  process.env.VSEDIT_BACKUPS = dir;
+  try {
+    const file = path.join(path.dirname(dir), "doc.txt");
+    fs.writeFileSync(file, "hello\n");
+    B.write(file, "edited", { line: 0, col: 0 });
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(B.backupFile(file)).mode & 0o777, 0o600);
+  } finally {
+    if (prev === undefined) delete process.env.VSEDIT_BACKUPS; else process.env.VSEDIT_BACKUPS = prev;
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+  }
+});
+
+test("B3: offerBackup normalizes CRLF/CR and trailing newline so restoring a CRLF backup never produces \\r\\r\\n", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vsedit-b3-"));
+  const prev = process.env.VSEDIT_BACKUPS;
+  process.env.VSEDIT_BACKUPS = path.join(dir, ".backups");
+  try {
+    const file = path.join(dir, "crlf.txt");
+    fs.writeFileSync(file, "one\r\ntwo\r\n");
+    const doc = F.load(file);
+    assert.equal(doc.eol, "\r\n");
+    const ed = new Editor(file, doc, await H.loadGrammar(null), H.loadTheme(), null);
+    // Identical CRLF backup (e.g. written by main.js) is discarded without prompting.
+    B.write(file, "one\r\ntwo\r\n", null);
+    ed.offerBackup();
+    assert.equal(ed.popup, null);
+    assert.equal(B.read(file), null);
+    // Modified CRLF backup restores cleanly without \r in lines or \r\r\n on save.
+    B.write(file, "one\r\nTWO\r\n", null);
+    ed.offerBackup();
+    assert.ok(ed.popup, "restore dialog shown");
+    ed.handle({ type: "key", name: "enter" });
+    assert.deepEqual(ed.lines, ["one", "TWO"]);
+    assert.equal(await ed.saveFile(), true);
+    assert.equal(fs.readFileSync(file, "utf8"), "one\r\nTWO\r\n");
+  } finally {
+    if (prev === undefined) delete process.env.VSEDIT_BACKUPS; else process.env.VSEDIT_BACKUPS = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B4: autoSave skips background open files that changed on disk", async () => {
+  const { ed, dir, file, write } = await watchedEditor("first\n");
+  const other = path.join(dir, "other.txt");
+  fs.writeFileSync(other, "other\n");
+  ed.typed("!"); // make `file` dirty
+  assert.equal(await ed.open(other), true);
+  // Modify `file` externally on disk while it is in the background.
+  write("external\n", file);
+  ed.autoSave();
+  assert.equal(fs.readFileSync(file, "utf8"), "external\n", "background file changed on disk is not overwritten");
+});

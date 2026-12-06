@@ -35,9 +35,22 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 // ---------- rules ----------
 test("secret files are never sent: names, path patterns and the user's extra patterns", () => {
   const ex = I.config(S.normalize({ "editor.inlineSuggest.exclude": ["*.tfvars"] })).exclude;
-  for (const f of ["/p/.env", "/p/.env.local", "/p/key.pem", "/h/.ssh/config", "/h/id_rsa", "/h/id_ed25519.pub", "/p/prod.tfvars", "/p/.npmrc"])
+  for (const f of ["/p/.env", "/p/.env.local", "/p/key.pem", "/h/.ssh/config", "/h/id_rsa", "/h/id_ed25519.pub", "/p/prod.tfvars", "/p/.npmrc",
+    "/h/.config/herdr-app/vscode-secrets.json", "/p/app-secrets.json",
+    "C:\\Users\\me\\.ssh\\id_rsa", "C:\\repo\\.env", "C:\\cfg\\vscode-secrets.json", "C:\\cfg\\my-secrets.json"])
     assert.ok(I.denied(f, ex), f);
-  for (const f of ["/p/main.ts", "/p/env.ts", "/p/README.md"]) assert.ok(!I.denied(f, ex), f);
+  for (const f of ["/p/main.ts", "/p/env.ts", "/p/README.md", "C:\\repo\\main.ts"]) assert.ok(!I.denied(f, ex), f);
+});
+
+test("a symlink pointing to a denied secret file is blocked by inlineBlocked via realpath", async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "sym-"));
+  const secret = path.join(dir, ".env"), link = path.join(dir, "safe.txt");
+  fs.writeFileSync(secret, "API_KEY=123\n");
+  fs.symlinkSync(secret, link);
+  const { Editor } = require("../vsedit.cjs"), H = require("../highlight.cjs");
+  const ed = new Editor(link, { lines: ["API_KEY=123"], eol: "\n", finalNewline: true }, await H.loadGrammar(null), H.loadTheme(), null);
+  const cfg = I.config(S.normalize({ "editor.inlineSuggest.enabled": true, "editor.inlineSuggest.provider": "ollama" }));
+  assert.match(ed.inlineBlocked(cfg, true) ?? "", /editor\.inlineSuggest\.exclude/);
 });
 
 test("a suggestion is asked only where the rest of the line is blank or closers, not inside a word", () => {

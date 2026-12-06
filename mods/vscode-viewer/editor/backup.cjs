@@ -1,6 +1,7 @@
 // Hot exit, like VS Code: unsaved text kept in <herdr home>/mods/vscode-viewer/.backups/<path hash>.json when the editor is
 // closed from outside (tab closed, terminal gone), offered back the next time the file opens. Same format as main.js:
 // { path, text, cursor: { line, col }, time (ms), mtimeMs, size } (mtimeMs/size: the file on disk when backed up, null if none).
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -13,10 +14,17 @@ const diskStamp = (file) => { try { const st = fs.statSync(file); return { mtime
 
 // Synchronous: it runs from signal handlers right before exit.
 function write(file, text, cursor) {
-  const st = diskStamp(file), out = backupFile(file), tmp = `${out}.${process.pid}.tmp`;
-  fs.mkdirSync(backupDir(), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify({ path: file, text, cursor, time: Date.now(), mtimeMs: st?.mtimeMs ?? null, size: st?.size ?? null }));
-  fs.renameSync(tmp, out);
+  const st = diskStamp(file), dir = backupDir(), out = backupFile(file);
+  const tmp = `${out}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dir, 0o700); } catch {}
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ path: file, text, cursor, time: Date.now(), mtimeMs: st?.mtimeMs ?? null, size: st?.size ?? null }), { flag: "wx", mode: 0o600 });
+    fs.renameSync(tmp, out);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 // The backup for this exact path, or null.

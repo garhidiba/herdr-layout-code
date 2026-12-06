@@ -26,7 +26,8 @@ const TIMEOUT = 20000;
 // Never sent to a provider (file names, or paths when the pattern has a "/"); editor.inlineSuggest.exclude adds to it.
 const EXCLUDE = [".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.asc", "*.gpg",
   "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.ppk", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd",
-  "credentials", "credentials.*", "secrets.*", "*.secret", "*.secrets", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/github-copilot/**"];
+  "credentials", "credentials.*", "secrets.*", "*.secret", "*.secrets", "vscode-secrets.json", "*-secrets.json",
+  "**/.ssh/**", "**/.aws/**", "**/.gnupg/**", "**/github-copilot/**"];
 
 const P = "editor.inlineSuggest.";
 const DEFAULTS = {
@@ -128,7 +129,7 @@ function globRe(p) {
 }
 // True when the file matches a deny pattern: a name pattern against the file name, a path pattern against the path.
 function denied(file, patterns) {
-  const full = file.split(path.sep).join("/"), base = path.basename(file);
+  const full = String(file).replace(/\\/g, "/"), base = full.slice(full.lastIndexOf("/") + 1);
   return patterns.some(p => (p.includes("/") ? globRe(p.startsWith("/") || p.startsWith("**") ? p : "**/" + p).test(full) : globRe(p).test(base)));
 }
 // VS Code's rule: a suggestion only where the rest of the line is blank or closing characters (not inside a word).

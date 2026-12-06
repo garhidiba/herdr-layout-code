@@ -14,7 +14,12 @@ export const decode = (s) => s.replace(/&(#[xX][\da-fA-F]+|#\d+|[a-zA-Z]+);?/g, 
   return n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : "�";
 });
 const esc = (s) => s.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
-const url = (s) => s.trim().replace(/[ ()<>]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+const url = (s) => s.trim().replace(/[\x00-\x1f\x7f-\x9f ()<>]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
+const safeUrl = (s) => {
+  const clean = String(s ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim();
+  if (!clean) return false;
+  return /^(https?:|mailto:|#)/i.test(clean) || !/^[a-z][a-z0-9+.-]*:/i.test(clean);
+};
 const attr = (attrs, name) => {
   const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(attrs);
   return m ? decode(m[1] ?? m[2] ?? m[3]) : "";
@@ -86,14 +91,14 @@ export function htmlToMarkdown(html) {
       }
       case "a": {
         const href = attr(attrs, "href");
-        const ok = href && !/^\s*(javascript|vbscript|data):/i.test(href) && !selfClosing;
+        const ok = safeUrl(href) && !selfClosing;
         links.push(ok ? href : null);
         if (ok) put("[");
         return;
       }
       case "img": {
         const alt = attr(attrs, "alt").replace(/\s+/g, " ").trim(), label = esc(alt ? `Image: ${alt}` : "Image"), src = attr(attrs, "src");
-        return put(src && !links.some(Boolean) ? `[${label}](${url(src)})` : label);
+        return put(safeUrl(src) && !links.some(Boolean) ? `[${label}](${url(src)})` : label);
       }
       case "table": if (tableDepth++ === 0) { block(2); table = { rows: [] }; } return;
       case "tr": if (tableDepth === 1) { endCell(); table.rows.push([]); } return;

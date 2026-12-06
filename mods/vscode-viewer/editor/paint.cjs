@@ -88,6 +88,10 @@ const styleSGR = (s) => "\x1b[22;23;24;29m" + (s & 1 ? "\x1b[3m" : "") + (s & 2 
 // with SGR 58; 59 puts the underline color back.
 const curlySGR = (c) => { const [r, g, b] = hex(c); return `\x1b[4m\x1b[58:2::${r}:${g}:${b}m`; };
 
+// Strips C0 (0x00-0x1F), DEL (0x7F), and C1 (0x80-0x9F) controls so painted text can never inject OSC/CSI sequences.
+const CTRL = /[\x00-\x1f\x7f-\x9f]/g;
+const sanitize = (s) => String(s).replace(CTRL, " ");
+
 // Paints cells, emitting SGR only when an attribute changes. curly: a squiggle color for these cells, or null.
 class Painter {
   constructor() { this.out = ""; this.fg = this.bg = null; this.style = -1; this.curly = null; }
@@ -99,7 +103,7 @@ class Painter {
     if (fg !== this.fg) { this.out += fgSGR(fg); this.fg = fg; }
     if (bg !== this.bg) { this.out += bgSGR(bg); this.bg = bg; }
   }
-  text(s, fg, bg, style = 0, curly = null) { this.set(fg, bg, style, curly); this.out += s; }
+  text(s, fg, bg, style = 0, curly = null) { this.set(fg, bg, style, curly); this.out += sanitize(s); }
   move(row, col) { this.out += `\x1b[${row};${col}H`; }
 }
 
@@ -107,7 +111,7 @@ class Painter {
 function fit(s, width) {
   if (width <= 0) return "";
   let out = "", w = 0;
-  for (const ch of s) {
+  for (const ch of sanitize(s)) {
     const cw = W.charWidth(ch.codePointAt(0));
     if (w + cw > width) { while (w > width - 1) { const last = [...out].pop(); out = out.slice(0, -last.length); w -= W.charWidth(last.codePointAt(0)); } return out + "…" + " ".repeat(width - 1 - w); }
     out += ch; w += cw;
@@ -115,4 +119,4 @@ function fit(s, width) {
   return out + " ".repeat(width - w);
 }
 
-module.exports = { hex, opaque, blend, paletteOf, themePalette, fgSGR, bgSGR, styleSGR, Painter, fit };
+module.exports = { hex, opaque, blend, paletteOf, themePalette, fgSGR, bgSGR, styleSGR, Painter, fit, sanitize };

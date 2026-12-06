@@ -719,11 +719,13 @@ class Editor {
   offerBackup() {
     const b = B.read(this.file);
     if (!b) return;
-    if (b.text === this.lines.join("\n")) return B.remove(this.file);
+    const decoded = F.decode(Buffer.from(b.text, "utf8"), { lossy: true });
+    const text = decoded.lines ? decoded.lines.join("\n") : b.text.replace(/\r\n|\r/g, "\n").replace(/\n$/, "");
+    if (text === this.lines.join("\n")) return B.remove(this.file);
     const changed = B.changedSince(b, this.file);
     this.dialog(`Restore unsaved changes from ${stampText(b.time)}?`,
       changed ? "Warning: the file has changed on disk since then." : `Unsaved changes to ${path.basename(this.file)} were kept when the editor closed.`, [
-        { label: "Restore", key: "r", run: () => { this.replaceAll(b.text, b.cursor ?? this.head); this.say("Restored unsaved changes"); } },
+        { label: "Restore", key: "r", run: () => { this.replaceAll(text, b.cursor ?? this.head); this.say("Restored unsaved changes"); } },
         { label: "Discard", key: "d", run: () => B.remove(this.file) }]);
   }
 
@@ -1517,7 +1519,10 @@ class Editor {
     if (this.inline.models.get(cfg.key)?.missing) return I.missingText(cfg);
     if (cfg.hosted && !this.inlineKeyOf(cfg)) return `${cfg.label}: ${I.keyHelp(cfg.provider)}`;
     if (this.popup || this.prompt || this.peek || !this.empty) return "ui";
-    if (I.denied(this.file, cfg.exclude)) return "No inline suggestions for this file (editor.inlineSuggest.exclude)";
+    let real = null;
+    try { real = fs.realpathSync(this.file); } catch {}
+    if (I.denied(this.file, cfg.exclude) || (real && real !== this.file && I.denied(real, cfg.exclude)))
+      return "No inline suggestions for this file (editor.inlineSuggest.exclude)";
     if (this.textLength() > I.MAX_FILE_CHARS) return "The file is too large for inline suggestions";
     if (!manual && (!I.atSuggestable(this.lines[this.head.line], this.head.col) || I.quietEnd(this.lines, this.head.line))) return "position";
     if (cfg.limit && I.usageOf(cfg.key).requests >= cfg.limit) return `${cfg.label}: today's limit of ${cfg.limit} requests is reached (editor.inlineSuggest.dailyRequestLimit)`;
@@ -1761,8 +1766,8 @@ class Editor {
   openInBrowser() {
     if (!MD.HTML.includes(this.scope)) return this.say("Open in Browser: not an HTML file", this.colors.warn);
     if (!MD.herdrApp()) return this.say("Open in Browser: only for files on this computer", this.colors.warn, 5000);
-    const [cmd, ...args] = MD.opener();
-    if (!E.launch(cmd, [...args, this.file])) this.say(`Open in Browser: ${cmd} not found`, this.colors.warn);
+    const [cmd, ...args] = MD.opener(this.file);
+    if (!E.launch(cmd, args)) this.say(`Open in Browser: ${cmd} not found`, this.colors.warn);
   }
   // After each input event: record a cursor change for Cursor Undo; restart the auto-save timer when the text changed.
   afterEvent() {
@@ -1776,7 +1781,7 @@ class Editor {
   }
   autoSave() {
     if (this.done || this.popup) return;
-    for (const st of this.allStates()) if (st.file !== this.file && st.buf.dirty) this.writeState(st);
+    for (const st of this.allStates()) if (st.file !== this.file && st.buf.dirty && !F.changedOnDisk(st.file, st.doc.stamp)) this.writeState(st);
     if (this.buf.dirty) this.track(this.saveFile(false, { auto: true }));
   }
   focusChanged(focused) {
@@ -2275,7 +2280,7 @@ class Editor {
       const cp = ch.codePointAt(0);
       let w, glyph = ch;
       if (ch === "\t") { w = tab - (col % tab); glyph = " ".repeat(w); }
-      else { w = W.charWidth(cp); if (cp < 0x20) glyph = String.fromCharCode(0x2400 + cp); else if (cp === 0x7f) glyph = "␡"; }
+      else { w = W.charWidth(cp); if (cp < 0x20) glyph = String.fromCharCode(0x2400 + cp); else if (cp === 0x7f) glyph = "␡"; else if (cp >= 0x80 && cp <= 0x9f) glyph = "\ufffd"; }
       if (lead && ch !== " " && ch !== "\t") lead = false;
       if (lead && bg !== c.selection) {
         let g = "", gc = null;

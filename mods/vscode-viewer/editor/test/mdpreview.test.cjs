@@ -93,11 +93,14 @@ test("Markdown and HTML files have a Preview button at the breadcrumb row's end;
 });
 
 test("HTML: Open in Default Browser runs the platform's opener on this computer only", async () => {
-  assert.deepEqual(MD.opener("darwin"), ["open"]);
-  assert.deepEqual(MD.opener("linux"), ["xdg-open"]);
-  assert.deepEqual(MD.opener("win32"), ["cmd", "/c", "start", ""]);
+  assert.deepEqual(MD.opener("/tmp/x.html", "darwin"), ["open", "/tmp/x.html"]);
+  assert.deepEqual(MD.opener("/tmp/x.html", "linux"), ["xdg-open", "/tmp/x.html"]);
+  const winPath = "C:\\dir & %TEMP%\\it's|a’b.html";
+  const winArgv = MD.opener(winPath, "win32");
+  assert.deepEqual(winArgv.slice(0, 4), ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+  assert.equal(Buffer.from(winArgv[4], "base64").toString("utf16le"), "Start-Process -FilePath 'C:\\dir & %TEMP%\\it''s|a’’b.html'");
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "vsedit-browser-")), log = path.join(bin, "log");
-  for (const name of ["herdr-app", ...MD.opener()]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+  for (const name of ["herdr-app", MD.opener("/tmp/x.html")[0]]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
   try {
     const html = await editorOf("/tmp/x.html", ["<p>hi</p>"], "text.html.basic");
     await withEnv(undefined, bin, () => html.runCommand("html.openInDefaultBrowser"));

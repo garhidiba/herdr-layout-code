@@ -44,12 +44,16 @@ function wordOccurrences(lines, word, text = word) {
 
 const PRETTIER = /\.(m?[jt]sx?|c[jt]s|css|scss|less|json|jsonc|html?|vue|ya?ml|md|markdown|graphql)$/i;
 
+const trustLocal = () => process.env.VSEDIT_TRUST_LOCAL === "1";
+
 // The formatter command for a file: [cmd, args] reading stdin and writing stdout, or null.
-function formatterFor(file, scope, root) {
+// Project-local node_modules/.bin/prettier is only searched when explicitly opted in (VSEDIT_TRUST_LOCAL=1).
+function formatterFor(file, scope, root, { trust = trustLocal() } = {}) {
   if (scope === "source.go") { const g = which("gofmt"); return g && [g, []]; }
   if (scope === "source.rust") { const r = which("rustfmt"); return r && [r, ["--emit", "stdout", "--edition", "2021"]]; }
   if (PRETTIER.test(file)) {
-    const p = which("prettier", [path.join(root, "node_modules/.bin"), path.join(path.dirname(file), "node_modules/.bin")]);
+    const dirs = trust ? [path.join(root, "node_modules/.bin"), path.join(path.dirname(file), "node_modules/.bin")] : [];
+    const p = which("prettier", dirs);
     return p && [p, ["--stdin-filepath", file]];
   }
   return null;

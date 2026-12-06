@@ -6,12 +6,17 @@ const { Child } = require("./rpc.cjs");
 const { which } = require("./proc.cjs");
 const { fromNavtree, lensesFromNavtree } = require("../symbols.cjs");
 
-// The project's typescript first (walking up to the root), then the one behind `tsserver` on PATH.
-function findTsserver(file, root) {
-  for (let d = path.dirname(file); ; d = path.dirname(d)) {
-    const f = path.join(d, "node_modules/typescript/lib/tsserver.js");
-    if (fs.existsSync(f)) return f;
-    if (d === root || path.dirname(d) === d) break;
+const trustLocal = () => process.env.VSEDIT_TRUST_LOCAL === "1";
+
+// The one behind `tsserver` on PATH; the project's node_modules/typescript is checked first only when explicitly
+// opted in (VSEDIT_TRUST_LOCAL=1), so opening a file in an untrusted repo never runs its code.
+function findTsserver(file, root, { trust = trustLocal() } = {}) {
+  if (trust) {
+    for (let d = path.dirname(file); ; d = path.dirname(d)) {
+      const f = path.join(d, "node_modules/typescript/lib/tsserver.js");
+      if (fs.existsSync(f)) return f;
+      if (d === root || path.dirname(d) === d) break;
+    }
   }
   const bin = which("tsserver");
   if (!bin) return null;

@@ -14,8 +14,17 @@ const REMOTE = "Preview: open from the Explorer on this computer";
 const previewOf = (scope) => scope === MARKDOWN ? true : HTML.includes(scope) ? "html" : null;
 // herdr-app's path when this editor runs in Herdr on this computer (not on a remote machine, nor outside Herdr), else null.
 const herdrApp = () => (process.env.HC_TERMINAL_ID && which("herdr-app")) || null;
-// HTML: Open in Default Browser's program and its arguments before the file, per platform.
-const opener = (platform = process.platform) => ({ darwin: ["open"], win32: ["cmd", "/c", "start", ""] })[platform] ?? ["xdg-open"];
+const psQuote = (s) => `'${String(s).replace(/['‘’‚‛]/g, "$&$&")}'`;
+// HTML: Open in Default Browser's [program, ...args] for `file`, per platform.
+// On Windows, PowerShell -EncodedCommand with a single-quoted literal avoids cmd.exe interpreting &, |, %VAR%.
+function opener(file, platform = process.platform) {
+  if (platform === "darwin") return ["open", file];
+  if (platform === "win32") {
+    const cmd = `Start-Process -FilePath ${psQuote(file)}`;
+    return ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")];
+  }
+  return ["xdg-open", file];
+}
 
 const sharedFile = () => path.join(process.env.HERDR_APP_HOME ?? path.join(os.homedir(), ".config", "herdr-app"), "shared.json");
 // The local viewer panes that show `file`, from shared.json's text (anything unreadable: none).

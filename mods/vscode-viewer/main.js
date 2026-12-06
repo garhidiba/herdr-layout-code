@@ -13,7 +13,7 @@ import { View, div, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
 import { props, readTextFile, writeTextFile, exec, theme, appHome, nextCommand, focused, panes, spaces, run, shared, setShared } from "herdr";
 import { CACHE, IMAGES, pathHash, statOf as statOn, cachePreview } from "./preview.js";
-import { saveRemote } from "./save.js";
+import { saveRemote, isConflictError } from "./save.js";
 import { ImagePanel } from "./image.js";
 import { place, zoomTo, zoomStep, pinchTo, wheelTo, dragTo, zoomKey, fitOrActual } from "./imagefit.js";
 import { ownPane, closeOwnArgs } from "./pane.js";
@@ -205,9 +205,12 @@ export default class Viewer extends View {
       // A remote file isn't asked about on the way out (its machine may be slow or gone): its backup keeps which
       // machine and which text it was loaded as instead (`on`, `base`: pathHash of that text).
       const st = this.on ? null : await statOf(this.file);
-      await exec("mkdir", ["-p", `${appHome()}/${BACKUPS}`]);
-      await writeTextFile(this.backupPath(), JSON.stringify({ path: this.file, text: this.code.value(), cursor: null, time: Date.now(),
+      const dir = `${appHome()}/${BACKUPS}`, out = this.backupPath();
+      await exec("mkdir", ["-p", "-m", "700", dir]);
+      await exec("chmod", ["700", dir]).catch(() => {});
+      await writeTextFile(out, JSON.stringify({ path: this.file, text: this.code.value(), cursor: null, time: Date.now(),
         mtimeMs: st ? st.mtime * 1000 : null, size: st?.size ?? null, ...(this.on ? { on: this.on, base: pathHash(this.text ?? "") } : {}) }));
+      await exec("chmod", ["600", out]).catch(() => {});
     } catch {}
   }
   backupPath() { return `${appHome()}/${BACKUPS}/${pathHash(this.on ? `${this.on}:${this.file}` : this.file)}.json`; }
@@ -344,7 +347,10 @@ export default class Viewer extends View {
       else await saveRemote(exec, writeTextFile, { on: this.on, path: this.file, text: value, tmp: `${appHome()}/${CACHE}/${pathHash(`${this.on}:${this.file}`)}.save.part` });
       this.text = value; this.facts = facts(value); this.dirty = this.code.value() !== value; this.conflict = false; this.error = null; this.saveError = null;
       this.removeBackup();
-    } catch (e) { if (this.on && e.message !== "conflict") this.saveError = e.message; else this.conflict = true; }
+    } catch (e) {
+      if (this.on ? e?.message === "conflict" : isConflictError(e)) this.conflict = true;
+      else this.saveError = String(e?.message ?? e);
+    }
     finally { this.saving = false; this.saves = (this.saves ?? 0) + 1; }
     if (!this.saveError) this.scheduleAutoSave(cx);  // typing that went on during the save
     cx.notify();
