@@ -55,6 +55,9 @@ fn error_text(code: c_int, info: &ffi::OnigErrorInfo) -> String {
 }
 
 fn encode(region: *const ffi::OnigRegion, index: usize) -> Option<Match> {
+    if region.is_null() {
+        return None;
+    }
     // SAFETY: regions come from Oniguruma after a successful search and hold num_regs entries.
     unsafe {
         let r = &*region;
@@ -62,6 +65,9 @@ fn encode(region: *const ffi::OnigRegion, index: usize) -> Option<Match> {
             return None;
         }
         let n = r.num_regs.max(0) as usize;
+        if n > 0 && (r.beg.is_null() || r.end.is_null()) {
+            return None;
+        }
         let captures = (0..n).map(|i| (*r.beg.add(i), *r.end.add(i))).collect();
         Some(Match { index, captures })
     }
@@ -113,8 +119,19 @@ impl Scanner {
         }
         let mut regs: Vec<*mut ffi::regex_t> = regexes.iter().map(|r| r.reg).collect();
         let mut rset: *mut ffi::OnigRegSet = ptr::null_mut();
-        // SAFETY: the regset takes ownership of the compiled regexes (freed with it in Drop).
-        unsafe { ffi::onig_regset_new(&mut rset, regs.len() as c_int, regs.as_mut_ptr()) };
+        // SAFETY: the regset takes ownership of the compiled regexes (freed with it in Drop) on success.
+        let status = unsafe { ffi::onig_regset_new(&mut rset, regs.len() as c_int, regs.as_mut_ptr()) };
+        if status != ffi::ONIG_NORMAL as c_int || rset.is_null() {
+            for r in regexes {
+                // SAFETY: regset creation failed, so the regexes and regions are still owned here.
+                unsafe {
+                    ffi::onig_free(r.reg);
+                    ffi::onig_region_free(r.region, 1);
+                }
+            }
+            let info = ffi::OnigErrorInfo { enc: ptr::null_mut(), par: ptr::null_mut(), par_end: ptr::null_mut() };
+            return Err(error_text(status, &info));
+        }
         Ok(Scanner { rset, regexes })
     }
 
@@ -141,8 +158,11 @@ impl Scanner {
             }
             // SAFETY: a successful search filled the region.
             let location = unsafe {
+                if r.region.is_null() {
+                    continue;
+                }
                 let reg = &*r.region;
-                if reg.num_regs <= 0 {
+                if reg.num_regs <= 0 || reg.beg.is_null() {
                     continue;
                 }
                 *reg.beg
@@ -167,7 +187,12 @@ impl Regex {
                     return false;
                 }
                 // SAFETY: last_matched means the region was filled by the previous search.
-                if unsafe { *(*self.region).beg } >= position {
+                if !self.region.is_null()
+                    && unsafe {
+                        let reg = &*self.region;
+                        reg.num_regs > 0 && !reg.beg.is_null() && *reg.beg >= position
+                    }
+                {
                     return true;
                 }
             }
@@ -226,5 +251,17 @@ mod tests {
     #[test]
     fn invalid_patterns_report_oniguruma_errors() {
         assert!(Scanner::new(&["(".to_string()]).is_err());
+    }
+
+    #[test]
+    fn encode_handles_null_region_and_cached_long_search_reuses_valid_region() {
+        assert!(encode(ptr::null(), 0).is_none());
+        let text = format!("{}needle", "x".repeat(2000));
+        let s = OnigString::new(text);
+        let mut scanner = Scanner::new(&["needle".to_string()]).unwrap();
+        let m1 = scanner.find_next_match(&s, 0).unwrap();
+        let m2 = scanner.find_next_match(&s, 100).unwrap();
+        assert_eq!(m1.captures[0], (2000, 2006));
+        assert_eq!(m2.captures[0], (2000, 2006));
     }
 }
