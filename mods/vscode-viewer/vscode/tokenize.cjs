@@ -8,8 +8,14 @@ const textmate = require("./lib/textmate.js");
 const onig = require("./lib/oniguruma.js");
 
 const here = __dirname;
-const file = process.argv[2];
-const MAX_LINES = Number(process.argv[3]) || 8000, MAX_LINE = 4000;
+const pos = [];
+let themeArg = process.env.VSEDIT_THEME || "";
+for (let i = 2; i < process.argv.length; i++) {
+  if (process.argv[i] === "--theme" && i + 1 < process.argv.length) themeArg = process.argv[++i];
+  else pos.push(process.argv[i]);
+}
+const file = pos[0];
+const MAX_LINES = Number(pos[1]) || 8000, MAX_LINE = 4000;
 
 // jsonc: VS Code themes allow comments and trailing commas.
 const loose = (s) => JSON.parse(s.replace(/^﻿/, "").replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "").replace(/,(\s*[}\]])/g, "$1"));
@@ -26,7 +32,8 @@ function scopeOf(index, name) {
 (async () => {
   const text = fs.readFileSync(file, "utf8");
   const index = JSON.parse(fs.readFileSync(path.join(here, "index.json"), "utf8"));
-  const theme = loose(fs.readFileSync(path.join(here, "theme.json"), "utf8"));
+  const candidate = themeArg ? path.join(here, path.basename(themeArg)) : path.join(here, "theme.json");
+  const theme = loose(fs.readFileSync(fs.existsSync(candidate) ? candidate : path.join(here, "theme.json"), "utf8"));
   const rawTheme = { name: theme.name, settings: [{ settings: { foreground: theme.colors["editor.foreground"], background: theme.colors["editor.background"] } }, ...theme.tokenColors] };
   const scope = scopeOf(index, path.basename(file));
   const lines = text.split(/\r\n|\r|\n/);

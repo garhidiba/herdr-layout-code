@@ -13,6 +13,15 @@ import { CLICK_DIR, isLocalEditor, clickRecord } from "./click.js";
 // vscode-tabs' move.js MOVE_REQUEST: the tab bar moves the pane ({ terminal } or { pane }: a viewer).
 const MOVE = "vscode-tabs.move";
 
+function isLightHex(hex) {
+  if (typeof hex !== "string") return false;
+  const m = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b >= 128;
+}
+
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
@@ -75,6 +84,8 @@ export default class Pane extends View {
 
   render(cx) {
     const t = theme();
+    const appearance = isLightHex(t.background) ? "light" : "dark";
+    if (shared("vscode.appearance") !== appearance) setShared("vscode.appearance", appearance);
     const p = this.me();
     if (!p) return div();
     const name = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
