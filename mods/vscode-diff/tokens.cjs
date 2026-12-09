@@ -5,7 +5,15 @@
 const fs = require("fs");
 const path = require("path");
 
-const [engine, name, file, max] = process.argv.slice(2);
+const pos = [];
+let themeArg = "";
+for (let i = 2; i < process.argv.length; i++) {
+  if (process.argv[i] === "--theme" && i + 1 < process.argv.length) themeArg = process.argv[++i];
+  else pos.push(process.argv[i]);
+}
+const [engineArg, name, file, max, themePos] = pos;
+const engine = path.resolve(engineArg);
+themeArg = themeArg || themePos || "theme.json";
 const MAX_LINES = Number(max) || 20000, MAX_LINE = 4000;
 const textmate = require(path.join(engine, "lib/textmate.js"));
 const onig = require(path.join(engine, "lib/oniguruma.js"));
@@ -25,7 +33,8 @@ function scopeOf(index, n) {
 (async () => {
   const text = fs.readFileSync(file || 0, "utf8");
   const index = JSON.parse(fs.readFileSync(path.join(engine, "index.json"), "utf8"));
-  const theme = loose(fs.readFileSync(path.join(engine, "theme.json"), "utf8"));
+  const candidate = path.join(engine, path.basename(themeArg));
+  const theme = loose(fs.readFileSync(fs.existsSync(candidate) ? candidate : path.join(engine, "theme.json"), "utf8"));
   const rawTheme = { name: theme.name, settings: [{ settings: { foreground: theme.colors["editor.foreground"], background: theme.colors["editor.background"] } }, ...theme.tokenColors] };
   const scope = scopeOf(index, path.basename(name));
   const lines = text.split(/\r\n|\r|\n/).slice(0, MAX_LINES);

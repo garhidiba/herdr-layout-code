@@ -29,6 +29,18 @@ const ONE_DARK = {
   number: "#d19a66", constant: "#d19a66", boolean: "#d19a66", variable: "#e06c75",
   operator: "#56b6c2", punctuation: "#abb2bf", "string.escape": "#56b6c2",
 };
+const ONE_LIGHT = {
+  keyword: "#a626a4", string: "#50a14f", comment: "#a0a1a7", function: "#4078f2", type: "#c18401",
+  number: "#986801", constant: "#986801", boolean: "#986801", variable: "#e45649",
+  operator: "#0184bc", punctuation: "#383a42", "string.escape": "#0184bc",
+};
+function isLightHex(hex) {
+  if (typeof hex !== "string") return false;
+  const m = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) >= 128;
+}
 const NAMES = {
   "source.go": "Go", "source.kotlin": "Kotlin", "source.ts": "TypeScript", "source.tsx": "TypeScript React", "source.js": "JavaScript",
   "source.js.jsx": "JavaScript React", "source.python": "Python", "source.rust": "Rust", "source.java": "Java", "source.shell": "Shell Script",
@@ -56,8 +68,10 @@ const palettesReady = () => palettes ?? (palettes = readTextFile(`${appHome()}/m
 const ALIAS = { kts: "kt", yml: "yaml", mjs: "js", cjs: "js", mts: "ts", cts: "ts", h: "c", hpp: "cpp", cc: "cpp", cxx: "cpp", hh: "cpp",
   bash: "sh", zsh: "sh", jsonc: "json", htm: "html", scss: "css", less: "css", pyi: "py" };
 const extOf = (name) => { const n = name.toLowerCase(), e = n.includes(".") ? n.split(".").pop() : n; return ALIAS[e] ?? e; };
-// Atom One Dark editor colors (akamud.vscode-theme-onedark: editor.background / editor.foreground).
-const EDITOR_BG = "#282c34", EDITOR_FG = "#abb2bf";
+// Atom One Dark / One Light editor colors.
+const editorColors = (light) => light
+  ? { bg: "#fafafa", fg: "#383a42", checker: "#e5e5e6" }
+  : { bg: "#282c34", fg: "#abb2bf", checker: "#323842" };
 
 // What the tab shows: an image preview, a video still, markdown, HTML or CSV/TSV (preview + editor) or code. Extension -> format name.
 const VIDEOS = { mp4: "MPEG-4", m4v: "MPEG-4", mov: "QuickTime", webm: "WebM", mkv: "Matroska", avi: "AVI" };
@@ -87,14 +101,15 @@ const MISSING_CHECKS = 2;
 const statOf = (file, on = null) => statOn(exec, file, on);
 // VS Code settings files allow comments and trailing commas.
 const loose = (s) => JSON.parse(s.replace(/^\uFEFF/, "").replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m, str) => str ?? "").replace(/,(\s*[}\]])/g, "$1"));
-// files.autoSave / files.autoSaveDelay (seconds, 0.1-3600) from vscode-settings.json; off when missing or invalid.
+// files.autoSave / files.autoSaveDelay / workbench.colorTheme from vscode-settings.json; defaults when missing or invalid.
 async function readAutoSave() {
   try {
     const raw = loose(await readTextFile(`${appHome()}/vscode-settings.json`));
     const mode = ["afterDelay", "onFocusChange"].includes(raw["files.autoSave"]) ? raw["files.autoSave"] : "off";
     const d = Number(raw["files.autoSaveDelay"]);
-    return { mode, delay: Number.isFinite(d) && raw["files.autoSaveDelay"] != null ? Math.max(0.1, Math.min(3600, d)) : 1 };
-  } catch { return { mode: "off", delay: 1 }; }
+    const colorTheme = ["auto", "dark", "light"].includes(raw["workbench.colorTheme"]) ? raw["workbench.colorTheme"] : "auto";
+    return { mode, delay: Number.isFinite(d) && raw["files.autoSaveDelay"] != null ? Math.max(0.1, Math.min(3600, d)) : 1, colorTheme };
+  } catch { return { mode: "off", delay: 1, colorTheme: "auto" }; }
 }
 const timeText = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
@@ -142,7 +157,7 @@ export default class Viewer extends View {
     if (this.kind === "image") { this.zoom = FIT_VIEW; this.zoomView = null; this.zoomDrag = null; this.pinchAt = 0; this.imageFocus = cx.focus_handle(); }
     if (this.kind === "csv") this.grid = new SheetGrid(cx, { commit: (edits, cx) => this.editSheet(edits, cx),
       reshape: (op, cx) => this.reshapeSheet(op, cx), undo: (cx) => this.undoSheet(false, cx), redo: (cx) => this.undoSheet(true, cx) });
-    this.autoSave = { mode: "off", delay: 1 }; this.autoToken = 0; this.hadFocus = false; this.restore = null; this.pane = null; this.missing = 0;
+    this.autoSave = { mode: "off", delay: 1, colorTheme: "auto" }; this.autoToken = 0; this.hadFocus = false; this.restore = null; this.pane = null; this.missing = 0; this.lastLight = undefined;
     this.scope = null; this.diagnostics = []; this.diagIndex = 0; this.diagToken = 0;
     this.load(cx);
     // Every 3 s; a local markdown preview every second, so it follows the terminal editor's saves.
@@ -262,11 +277,19 @@ export default class Viewer extends View {
     cx.notify();
   }
 
-  build(value) {
+  isLight(t) {
+    const ct = this.autoSave?.colorTheme;
+    if (ct === "light") return true;
+    if (ct === "dark") return false;
+    return isLightHex(t.background);
+  }
+
+  build(value, light = this.lastLight ?? this.isLight(theme())) {
     this.code?.release();
+    this.lastLight = light;
     const name = this.file.split("/").pop();
     this.code = EditorState.new({ language: lookup(name, this.table) ?? "text", value, font_size: 13,
-      soft_wrap: this.wrap, syntax: { ...ONE_DARK, ...(this.palette ?? {}) } });
+      soft_wrap: this.wrap, syntax: light ? ONE_LIGHT : { ...ONE_DARK, ...(this.palette ?? {}) } });
     this.refreshDiagnostics(value);
     this.code.on("change", (_e, cx) => {
       this.dirty = this.code.value() !== this.text;
@@ -486,10 +509,10 @@ export default class Viewer extends View {
 
   // The image preview, zoomed as the Image Viewer column: a trackpad pinch or ⌘/Ctrl+wheel at the pointer, a plain wheel
   // or a drag pans a picture larger than the view, a double-click goes between the fit and actual size, keys + - 0.
-  imageBody() {
+  imageBody(c) {
     const z = this.zoomed(), [d, v, p] = z ?? [], large = Boolean(z) && (p.width > v.width + 0.5 || p.height > v.height + 0.5);
-    return div().id("image-tab").flex_1().min_h(0).relative().overflow_hidden().bg(EDITOR_BG).track_focus(this.imageFocus)
-      .child(window.paint_path(RECT(), Background.checkerboard("#323842", 8)).absolute().top(0).left(0).size_full())
+    return div().id("image-tab").flex_1().min_h(0).relative().overflow_hidden().bg(c.bg).track_focus(this.imageFocus)
+      .child(window.paint_path(RECT(), Background.checkerboard(c.checker, 8)).absolute().top(0).left(0).size_full())
       .on_size_change((s, cx) => { if (s.width !== v?.width || s.height !== v?.height) { this.zoomView = s; cx.notify(); } })
       .on_key_down((e, cx) => {
         if (!z || e.modifiers.platform || e.modifiers.control) return;
@@ -513,25 +536,32 @@ export default class Viewer extends View {
         : v_flex().size_full().items_center().justify_center().child(image(this.img.path).max_w("100%").max_h("100%")));
   }
 
-  body(t, cx) {
-    if (this.kind === "image" && this.img) return this.imageBody();
+  body(t, cx, light) {
+    const c = editorColors(light);
+    if (this.kind === "image" && this.img) return this.imageBody(c);
     if (this.kind === "image" || this.kind === "video") return this.img
-      ? v_flex().flex_1().min_h(0).relative().items_center().justify_center().p(16).overflow_hidden().bg(EDITOR_BG)
-        .child(window.paint_path(RECT(), Background.checkerboard("#323842", 8)).absolute().top(0).left(0).size_full())
+      ? v_flex().flex_1().min_h(0).relative().items_center().justify_center().p(16).overflow_hidden().bg(c.bg)
+        .child(window.paint_path(RECT(), Background.checkerboard(c.checker, 8)).absolute().top(0).left(0).size_full())
         .child(image(this.img.path).max_w("100%").max_h("100%"))
       : div().p(12).text_color(t.dim).child(this.error || this.fetching || `Loading ${this.kind}…`);
     if (!this.code) return div().p(12).text_color(t.dim).child(this.error || "Loading file…");
     if (this.preview && this.kind === "csv") return this.sheet?.cols
-      ? this.grid.render(this.sheet, { bg: EDITOR_BG, fg: EDITOR_FG, grid: t.border, head: t.chrome, dim: t.dim, accent: t.accent ?? "#61afef", hover: t.hover }, false, cx)
-      : div().flex_1().p(12).bg(EDITOR_BG).text_color(t.dim).child(this.sheet ? "Empty file" : `Reading rows… ${(this.sheetRows ?? 0).toLocaleString()}`);
+      ? this.grid.render(this.sheet, { bg: c.bg, fg: c.fg, grid: t.border, head: t.chrome, dim: t.dim, accent: t.accent ?? (light ? "#4078f2" : "#61afef"), hover: t.hover }, false, cx)
+      : div().flex_1().p(12).bg(c.bg).text_color(t.dim).child(this.sheet ? "Empty file" : `Reading rows… ${(this.sheetRows ?? 0).toLocaleString()}`);
     if (this.preview) return TextView.markdown("preview", this.kind === "html" ? this.htmlText(this.code.value()) : this.code.value()).scrollable(true).selectable(true)
-      .flex_1().min_h(0).px(28).py(16).bg(EDITOR_BG).text_color(EDITOR_FG).text_size(14);
-    return Editor.new(this.code).flex_1().min_h(0).bg(EDITOR_BG).text_color(EDITOR_FG);
+      .flex_1().min_h(0).px(28).py(16).bg(c.bg).text_color(c.fg).text_size(14);
+    return Editor.new(this.code).flex_1().min_h(0).bg(c.bg).text_color(c.fg);
   }
 
   render(cx) {
     if (this.imageView) return this.imageView.render(cx);
-    const t = theme(), text = this.kind !== "image" && this.kind !== "video", zoomed = this.zoomed(), parts = (this.file ?? "").split("/").filter(Boolean), name = parts[parts.length - 1] ?? "";
+    const t = theme(), light = this.isLight(t), warn = light ? "#c18401" : "#e5c07b", err = light ? "#e45649" : "#e06c75";
+    if (this.code && this.lastLight !== undefined && this.lastLight !== light) {
+      const sel = typeof this.code.selected_range === "function" ? this.code.selected_range() : null;
+      this.build(this.code.value(), light);
+      if (sel) this.code.set_selected_range(sel);
+    }
+    const text = this.kind !== "image" && this.kind !== "video", zoomed = this.zoomed(), parts = (this.file ?? "").split("/").filter(Boolean), name = parts[parts.length - 1] ?? "";
     const diag = text ? formatDiagnostic(this.diagnostics, this.diagIndex) : null;
     // Ghost buttons like VS Code's editor actions: no fill until hovered or active.
     const button = (id, label, onClick, on = false) => div().id(id).px(7).h(22).flex().items_center().rounded(4).cursor_pointer().text_size(11.5)
@@ -550,7 +580,7 @@ export default class Viewer extends View {
       .on_mouse_down("left", (e) => this.learnPane(e.bounds ?? null))
       .child(h_flex().h(30).flex_none().pl(16).pr(10).gap(6).items_center()
         .child(crumbs)
-        .when(this.dirty, el => el.child(div().size(8).rounded(4).bg("#e5c07b").flex_none()))
+        .when(this.dirty, el => el.child(div().size(8).rounded(4).bg(warn).flex_none()))
         // The image's zoom: − / its % (click: actual size) / + / Fit.
         .when(Boolean(zoomed), el => el.child(button("zoom-out", "−", cx => this.setZoom(zoomStep(this.zoom, zoomed[0], zoomed[1], -1), cx)))
           .child(button("zoom-actual", `${Math.round(zoomed[2].scale * 100)}%`, cx => this.setZoom(zoomTo(this.zoom, zoomed[0], zoomed[1], 1), cx)))
@@ -565,23 +595,23 @@ export default class Viewer extends View {
         .when(!this.on, el => el.child(button("vscode", "Open in VS Code", () => userExec("code", [this.file]).catch(() => {}))))
         .when(text, el => el.child(button("save", this.dirty ? "Save ⌘S" : "Saved", cx => this.save(cx), this.dirty))))
       .when(this.conflict, el => el.child(h_flex().flex_none().px(14).py(6).gap(10).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
-        .child(div().flex_1().text_color("#e5c07b").child("This file changed on disk."))
+        .child(div().flex_1().text_color(warn).child("This file changed on disk."))
         .child(button("reload", "Reload (discard my edits)", cx => this.revert(cx)))
         .child(button("overwrite", "Overwrite", cx => this.save(cx, true)))))
       .when(Boolean(this.saveError), el => el.child(h_flex().flex_none().px(14).py(6).gap(10).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
-        .child(div().flex_1().text_color("#e06c75").child(`${this.saveError} · your edits are kept.`))
+        .child(div().flex_1().text_color(err).child(`${this.saveError} · your edits are kept.`))
         .child(button("retry-save", "Retry", cx => this.save(cx)))
         .child(button("dismiss-save", "Dismiss", cx => { this.saveError = null; cx.notify(); }))))
       .when(Boolean(this.restore), el => el.child(h_flex().flex_none().px(14).py(6).gap(10).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
-        .child(div().flex_1().text_color("#e5c07b").child(`Restore unsaved changes from ${timeText(this.restore.time)}?${this.restore.changed ? " The file has changed on disk since." : ""}`))
+        .child(div().flex_1().text_color(warn).child(`Restore unsaved changes from ${timeText(this.restore.time)}?${this.restore.changed ? " The file has changed on disk since." : ""}`))
         .child(button("restore", "Restore", cx => this.restoreBackup(cx)))
         .child(button("discard", "Discard", cx => this.discardBackup(cx)))))
-      .child(this.body(t, cx))
+      .child(this.body(t, cx, light))
       .child(h_flex().h(22).flex_none().px(12).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.5).text_color(t.muted)
         .child(div().child(text ? this.language : IMAGES[extOf(this.file)] ?? VIDEOS[extOf(this.file)]))
         .when(Boolean(this.on), el => el.child(div().child(`On ${this.on}`)))
         .when(text && this.autoSave.mode !== "off", el => el.child(div().child(this.autoSave.mode === "afterDelay" ? `Auto Save: after ${this.autoSave.delay}s` : "Auto Save: on focus change")))
-        .when(Boolean(diag), el => el.child(div().id("diagnostic").min_w(0).max_w(480).overflow_hidden().px(6).h(18).flex().items_center().rounded(3).cursor_pointer().text_color("#e06c75").hover(s => s.bg(t.hover)).on_click((_e, cx) => this.jumpToDiagnostic(cx)).child(diag.label)))
+        .when(Boolean(diag), el => el.child(div().id("diagnostic").min_w(0).max_w(480).overflow_hidden().px(6).h(18).flex().items_center().rounded(3).cursor_pointer().text_color(err).hover(s => s.bg(t.hover)).on_click((_e, cx) => this.jumpToDiagnostic(cx)).child(diag.label)))
         .child(div().flex_1())
         .when(Boolean(this.img), el => el.when(Boolean(this.img.dims), el => el.child(div().child(`${this.img.dims.width} × ${this.img.dims.height}`))).child(div().child(sizeText(this.img.size))))
         .when(Boolean(this.facts), el => el.child(div().child(`${this.facts.lines.toLocaleString()} lines`)).child(div().child(this.facts.indent)).child(div().child("UTF-8")).child(div().child(this.facts.eol))));
