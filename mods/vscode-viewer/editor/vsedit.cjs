@@ -86,7 +86,7 @@ const stampText = (ms) => { const d = new Date(ms), p = (n) => String(n).padStar
 class Editor {
   // settings: S.normalize()d values (the file is read by main, not here).
   constructor(file, doc, { grammar, colorMap, textmate }, theme, scope, settings = S.normalize()) {
-    this.theme = theme; this.textmate = textmate; this.settings = settings;
+    this.theme = theme; this.themeFile = S.resolveThemeFile(); this.textmate = textmate; this.settings = settings;
     this.keymap = K.resolve(); // main() swaps in the user's (vscode-keybindings.json)
     this.colors = paletteOf(theme.colors);
     this.colorMap = this.colorsOf(colorMap);
@@ -672,9 +672,31 @@ class Editor {
   // VS Code's watch of the open file (main checks every second, open on switching to a file): an unedited buffer
   // reloads a change on disk as Reload does, keeping the selection and scroll (held to the new text); an edited one is
   // told once per change and Save still asks. Its own saves and a deleted file change nothing. True when it acted.
+  checkTheme() {
+    const nextFile = S.resolveThemeFile();
+    if (nextFile === this.themeFile) return false;
+    const theme = H.loadTheme(nextFile);
+    this.theme = theme;
+    this.themeFile = nextFile;
+    this.colors = paletteOf(theme.colors);
+    H.loadGrammar(this.scope, this.index, theme).then((g) => {
+      if (this.theme !== theme) return;
+      this.useGrammar(g);
+      this.redraw();
+    }).catch(() => {});
+    for (const st of this.docs.values()) {
+      if (st.file === this.file) continue;
+      H.loadGrammar(st.scope, this.index, theme).then(({ grammar, textmate }) => {
+        if (this.theme === theme) st.hl.reset(grammar, textmate.INITIAL);
+      }).catch(() => {});
+    }
+    this.redraw();
+    return true;
+  }
   checkDisk() {
+    const themeChanged = this.checkTheme();
     const now = F.changedOnDisk(this.file, this.doc.stamp);
-    if (!now || F.sameStamp(now, this.doc.seen)) return false;
+    if (!now || F.sameStamp(now, this.doc.seen)) return themeChanged;
     this.doc.seen = now;
     if (this.buf.dirty) { this.say("The file has been changed on disk. Saving will ask before overwriting it.", this.colors.warn, 6000); return true; }
     const { sel, top, topSub, left } = this;
@@ -1713,7 +1735,7 @@ class Editor {
   }
 
   // ----- settings, auto save -----
-  applySettings({ values, stamp }) { this.settings = values; this.settingsStamp = stamp; }
+  applySettings({ values, stamp }) { this.settings = values; this.settingsStamp = stamp; this.checkTheme(); }
   pollSettings() {
     const file = S.settingsFile();
     let st = null;
@@ -2483,9 +2505,11 @@ async function main() {
   }
 
   const settings = S.load();
-  const index = H.loadIndex(), theme = H.loadTheme(), scope = L.scopeOf(index, path.basename(file));
+  const themeFile = S.resolveThemeFile(settings.values);
+  const index = H.loadIndex(), theme = H.loadTheme(themeFile), scope = L.scopeOf(index, path.basename(file));
   // Paint the text right away; the grammar (oniguruma wasm, regex compilation) loads after the first frame.
   const ed = new Editor(file, doc, { grammar: null, colorMap: [], textmate: { INITIAL: null } }, theme, scope, settings.values);
+  ed.themeFile = themeFile;
   ed.language = L.languageName(index.scopes[scope] ? scope : null);
   ed.settingsStamp = settings.stamp;
   const keys = K.live();

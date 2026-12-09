@@ -13,7 +13,9 @@ const loose = (s) => JSON.parse(s.replace(/^﻿/, "").replace(/("(?:[^"\\]|\\.)*
 
 const readJSON = (rel) => loose(fs.readFileSync(path.join(VSCODE, rel), "utf8"));
 const loadIndex = () => readJSON("index.json");
-const loadTheme = () => readJSON("theme.json");
+function loadTheme(file = require("./settings.cjs").resolveThemeFile()) {
+  try { return readJSON(file); } catch { return readJSON("theme.json"); }
+}
 
 let onigReady = null;
 function onigLib() {

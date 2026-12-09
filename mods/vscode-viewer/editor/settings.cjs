@@ -26,15 +26,18 @@ const DEFAULTS = {
   "editor.wordWrap": "off",          // "off" | "on" (the window's width) | "wordWrapColumn" | "bounded" (the smaller of both)
   "editor.wordWrapColumn": 80,       // 1-500
   "editor.wrappingIndent": "same",   // continuation rows: "none" | "same" | "indent" | "deepIndent"
+  "workbench.colorTheme": "auto",    // "auto" | "dark" | "light"
 };
+const COLOR_THEME = ["auto", "dark", "light"];
 const CURSOR_STYLE = { line: 5, "line-thin": 5, block: 1, "block-outline": 1, underline: 3, "underline-thin": 3 }; // DECSCUSR: blinking; +1 is steady
 const CURSOR_BLINKING = ["blink", "smooth", "phase", "expand", "solid"];
 const SEED = ["never", "always", "selection"], AUTO_IN_SELECTION = ["never", "always", "multiline"];
 const AUTO_SAVE = ["off", "afterDelay", "onFocusChange"];
 const { MODES: WRAP, INDENTS: WRAP_INDENT } = require("./wrap.cjs");
 
+const herdrHome = () => process.env.HERDR_APP_HOME ?? path.join(os.homedir(), ".config", "herdr-app");
 const settingsFile = () => process.env.VSEDIT_SETTINGS
-  ?? path.join(process.env.HERDR_APP_HOME ?? path.join(os.homedir(), ".config", "herdr-app"), "vscode-settings.json");
+  ?? path.join(herdrHome(), "vscode-settings.json");
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 // Raw object -> every setting with a valid value (invalid ones fall back to the default), the inline suggestion ones
@@ -58,6 +61,7 @@ function normalize(raw = {}) {
   v["workbench.statusBar.visible"] = raw["workbench.statusBar.visible"] !== false;
   const wc = Number(raw["editor.wordWrapColumn"]);
   if (Number.isInteger(wc)) v["editor.wordWrapColumn"] = clamp(wc, 1, 500);
+  if (COLOR_THEME.includes(raw["workbench.colorTheme"])) v["workbench.colorTheme"] = raw["workbench.colorTheme"];
   return v;
 }
 
@@ -93,4 +97,18 @@ function autoSaveLabel(v) {
   return m === "afterDelay" ? `Auto Save: after ${seconds(v["files.autoSaveDelay"])}` : m === "onFocusChange" ? "Auto Save: on focus change" : "Auto Save: off";
 }
 
-module.exports = { DEFAULTS, settingsFile, normalize, cursorSeq, load, update, autoSaveLabel };
+function readAppearance(file = path.join(herdrHome(), "shared.json")) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    return data?.["vscode.appearance"] === "light" ? "light" : "dark";
+  } catch { return "dark"; }
+}
+
+function resolveThemeFile(settings = normalize(readRaw(settingsFile()))) {
+  const t = settings["workbench.colorTheme"];
+  if (t === "light") return "theme-light.json";
+  if (t === "dark") return "theme.json";
+  return readAppearance() === "light" ? "theme-light.json" : "theme.json";
+}
+
+module.exports = { DEFAULTS, settingsFile, normalize, cursorSeq, load, update, autoSaveLabel, readAppearance, resolveThemeFile };
