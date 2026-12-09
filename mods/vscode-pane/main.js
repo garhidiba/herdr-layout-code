@@ -94,7 +94,7 @@ export default class Pane extends View {
     const pane = p.pane;
     const shipped = (id, file, tip, command, args) => this.button(t, id, `mods/pane/${file}.svg`, tip, () => run(command, args));
     const source = p.terminal ? { terminal: p.terminal } : p.mod === "vscode-viewer" ? { pane } : null;
-    const shared = source && panes().filter((x) => x.tab === p.tab).length > 1;
+    const sharedTab = source && panes().filter((x) => x.tab === p.tab).length > 1;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -116,7 +116,7 @@ export default class Pane extends View {
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
-        .when(Boolean(shared), el => el.child(this.button(t, `ph-t-${pane}`, "mods/vscode-pane/new-tab.svg", "Move to New Tab",
+        .when(Boolean(sharedTab), el => el.child(this.button(t, `ph-t-${pane}`, "mods/vscode-pane/new-tab.svg", "Move to New Tab",
           () => setShared(MOVE, { ...source, into: null, place: "tab", at: Date.now() }))))
         .child(shipped(`ph-r-${pane}`, "split-right", "Split Right", "pane.split", { direction: "right", pane }))
         .child(shipped(`ph-d-${pane}`, "split-down", "Split Down", "pane.split", { direction: "down", pane }))
