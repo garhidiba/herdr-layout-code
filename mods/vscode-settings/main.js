@@ -489,6 +489,9 @@ export default class Settings extends View {
       .child(this.row(t, "Editor", "Engine", "The terminal editor; follows the core's engine until you pick one. Rust opens files faster and never stalls typing on long lines; language features (Go to Definition, rename, hover, the command palette and context menu) are JavaScript-only for now.",
         this.segmented(t, "editor.engine", [["js", "JavaScript"], ["rust", "Rust"]]),
         this.statusLine(t, "build-editor", this.editor, this.editorBuilt, "Rust editor: checking…", !this.coreRust())))
+      .child(this.section(t, "Workbench"))
+      .child(this.row(t, "Workbench", "Color Theme", "Follow Herdr's light or dark appearance (Auto), or force Dark or Light in the editor, viewer and diff.",
+        this.segmented(t, "workbench.colorTheme", [["auto", "Auto"], ["dark", "Dark"], ["light", "Light"]])))
       .child(this.section(t, "Files"))
       .child(this.row(t, "Files", "Auto Save", "Save dirty editors automatically.",
         this.segmented(t, "files.autoSave", [["off", "Off"], ["afterDelay", "After Delay"], ["onFocusChange", "On Focus Change"]])))

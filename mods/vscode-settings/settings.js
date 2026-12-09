@@ -5,6 +5,7 @@ export const FILE = "vscode-settings.json";
 
 export const DEFAULTS = {
   "core.engine": "js",                // "js" | "rust" (the Rust core in <herdr home>/vscode-core/)
+  "workbench.colorTheme": "auto",     // "auto" | "dark" | "light"
   "files.autoSave": "off",            // "off" | "afterDelay" | "onFocusChange"
   "files.autoSaveDelay": 1,           // seconds (VS Code uses milliseconds), 0.1-3600
   "files.trimTrailingWhitespace": false,
@@ -35,7 +36,7 @@ export const DEFAULTS = {
   "statusBar.usage.agy.claudeGptSession": true,
   "statusBar.usage.agy.claudeGptWeekly": true,
 };
-export const CHOICES = { "core.engine": ["js", "rust"], "editor.engine": ["js", "rust"], "files.autoSave": ["off", "afterDelay", "onFocusChange"],
+export const CHOICES = { "core.engine": ["js", "rust"], "editor.engine": ["js", "rust"], "workbench.colorTheme": ["auto", "dark", "light"], "files.autoSave": ["off", "afterDelay", "onFocusChange"],
   "editor.inlineSuggest.provider": ["ollama", "lmstudio", "codestral", "mercury", "off"],
   "editor.cursorStyle": ["line", "block", "underline", "line-thin", "underline-thin", "block-outline"],
   "editor.cursorBlinking": ["blink", "smooth", "phase", "expand", "solid"],

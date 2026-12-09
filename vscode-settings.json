@@ -4,6 +4,8 @@
 // Comments are allowed here, but "File: Toggle Auto Save" and "File: Set Auto Save Delay…" rewrite the file as plain
 // JSON (other keys are kept, comments are not).
 {
+  // "auto" (follow Herdr's light/dark appearance) | "dark" | "light".
+  "workbench.colorTheme": "auto",
   // "off" | "afterDelay" (save files.autoSaveDelay seconds after the last edit) | "onFocusChange" (save when the
   // terminal tab / viewer tab loses focus).
   "files.autoSave": "off",

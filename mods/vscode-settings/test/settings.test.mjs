@@ -66,6 +66,14 @@ test("cursor settings take VS Code's values only", () => {
   assert.equal(normalize({ "editor.cursorBlinking": "solid" })["editor.cursorBlinking"], "solid");
 });
 
+test("workbench.colorTheme defaults to auto and accepts auto, dark, or light", () => {
+  assert.equal(normalize({})["workbench.colorTheme"], "auto");
+  for (const v of ["auto", "dark", "light"]) assert.equal(normalize({ "workbench.colorTheme": v })["workbench.colorTheme"], v);
+  assert.equal(normalize({ "workbench.colorTheme": "solarized" })["workbench.colorTheme"], "auto");
+  assert.deepEqual(withSetting({}, "workbench.colorTheme", "light"), { "workbench.colorTheme": "light" });
+  assert.throws(() => withSetting({}, "workbench.colorTheme", "solarized"));
+});
+
 test("writing a setting keeps unknown keys and rejects invalid values", () => {
   const raw = { "workbench.colorTheme": "x", "files.autoSave": "off" };
   assert.deepEqual(withSetting(raw, "files.autoSaveDelay", "2.5"), { ...raw, "files.autoSaveDelay": 2.5 });
