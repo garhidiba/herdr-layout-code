@@ -36,6 +36,7 @@ pub fn token_index(tokens: &Tokens, i: usize) -> usize {
 enum ToWorker {
     Reset { seq: u64, scope: Option<String>, lines: Vec<String> },
     Edit { seq: u64, change: Change, lines: Vec<String> },
+    SetTheme(String),
 }
 
 enum FromWorker {
@@ -62,13 +63,24 @@ pub struct Highlight {
 impl Highlight {
     /// Starts the worker; `wake` is written to after each batch it sends.
     pub fn start(vscode: PathBuf, wake: impl Fn() + Send + 'static) -> Highlight {
+        Self::start_with_theme(vscode, "theme.json".into(), wake)
+    }
+
+    /// Starts the worker with `theme_file`; `wake` is written to after each batch it sends.
+    pub fn start_with_theme(vscode: PathBuf, theme_file: String, wake: impl Fn() + Send + 'static) -> Highlight {
         let (tx, worker_rx) = mpsc::channel();
         let (worker_tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("tokenizer".into())
-            .spawn(move || Worker::new(vscode, worker_rx, worker_tx, Box::new(wake)).run())
+            .spawn(move || Worker::new(vscode, theme_file, worker_rx, worker_tx, Box::new(wake)).run())
             .expect("tokenizer thread");
         Highlight { tx, rx, tokens: vec![], color_map: vec![], has_grammar: false, ready: false, seq: 0, reset_seq: 0, log: vec![], generation: 0 }
+    }
+
+    /// Switches the theme file on the worker and re-tokenizes `lines` from scratch.
+    pub fn set_theme(&mut self, theme_file: &str, scope: Option<&str>, lines: &[String]) {
+        let _ = self.tx.send(ToWorker::SetTheme(theme_file.to_string()));
+        self.reset(scope, lines);
     }
 
     /// Tokenizes `lines` with the grammar of `scope` (None: plain text) from scratch.
@@ -323,6 +335,7 @@ impl LongLine {
 
 struct Worker {
     vscode: PathBuf,
+    theme_file: String,
     rx: Receiver<ToWorker>,
     tx: Sender<FromWorker>,
     wake: Box<dyn Fn() + Send>,
@@ -340,9 +353,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(vscode: PathBuf, rx: Receiver<ToWorker>, tx: Sender<FromWorker>, wake: Box<dyn Fn() + Send>) -> Worker {
+    fn new(vscode: PathBuf, theme_file: String, rx: Receiver<ToWorker>, tx: Sender<FromWorker>, wake: Box<dyn Fn() + Send>) -> Worker {
         Worker {
             vscode,
+            theme_file,
             rx,
             tx,
             wake,
@@ -385,7 +399,7 @@ impl Worker {
             ToWorker::Reset { seq, scope, lines } => {
                 self.out.clear();
                 self.seq = seq;
-                let viewer = self.viewer.get_or_insert_with(|| vscode_textmate::viewer(&self.vscode));
+                let viewer = self.viewer.get_or_insert_with(|| vscode_textmate::viewer_with_theme(&self.vscode, &self.theme_file));
                 let mut loaded = false;
                 if let (Ok(v), Some(s)) = (viewer.as_mut(), scope.as_ref()) {
                     if !self.grammars.contains_key(s) {
@@ -427,6 +441,12 @@ impl Worker {
                 let last = (c.start + n).saturating_sub(1);
                 self.edit_end = Some(self.edit_end.map_or(last, |e| e.max(last)));
                 self.valid_to = self.valid_to.min(c.start);
+                true
+            }
+            ToWorker::SetTheme(theme_file) => {
+                self.theme_file = theme_file;
+                self.viewer = None;
+                self.grammars.clear();
                 true
             }
         }

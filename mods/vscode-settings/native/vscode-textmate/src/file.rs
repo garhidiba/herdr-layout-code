@@ -106,8 +106,13 @@ pub struct Viewer {
 }
 
 pub fn viewer(vscode_dir: &Path) -> Result<Viewer, String> {
+    viewer_with_theme(vscode_dir, "theme.json")
+}
+
+pub fn viewer_with_theme(vscode_dir: &Path, theme_file: &str) -> Result<Viewer, String> {
     let index: Value = serde_json::from_str(&read(&vscode_dir.join("index.json"))?).map_err(|e| e.to_string())?;
-    let theme = parse_jsonc(&read(&vscode_dir.join("theme.json"))?)?;
+    let theme_text = read(&vscode_dir.join(theme_file)).or_else(|_| read(&vscode_dir.join("theme.json")))?;
+    let theme = parse_jsonc(&theme_text)?;
     let colors = theme.get("colors").cloned().unwrap_or(Value::Null);
     let mut settings = vec![json!({ "settings": { "foreground": colors.get("editor.foreground"), "background": colors.get("editor.background") } })];
     settings.extend(theme.get("tokenColors").and_then(Value::as_array).cloned().unwrap_or_default());

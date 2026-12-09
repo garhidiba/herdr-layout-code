@@ -124,9 +124,9 @@ impl Palette {
             current_line: op("editor.lineHighlightBackground", "#2c313c"),
             find_match: op("editor.findMatchBackground", "#42557b"),
             match_other: bl("editor.findMatchHighlightBackground", "#528bff3d"),
-            warn: "#e5c07b".into(),
-            error: "#e06c75".into(),
-            ok: "#98c379".into(),
+            warn: op("editorWarning.foreground", "#e5c07b"),
+            error: op("editorError.foreground", "#e06c75"),
+            ok: op("editorGutter.addedBackground", "#98c379"),
             bar: op("statusBar.background", "#21252b"),
             bar_fg: op("statusBar.foreground", "#9da5b4"),
             input: op("input.background", "#1b1d23"),
@@ -290,5 +290,22 @@ mod tests {
         p.text("a", "#ffffff", "#000000");
         p.text("b", "#ffffff", "#000000");
         assert_eq!(p.out, "\x1b[22;23;24;29m\x1b[38;2;255;255;255m\x1b[48;2;0;0;0mab");
+    }
+
+    #[test]
+    fn palette_reads_light_theme_colors_and_status_colors() {
+        let light = serde_json::json!({
+            "editor.background": "#ffffff",
+            "editor.foreground": "#24292f",
+            "editorWarning.foreground": "#bf8700",
+            "editorError.foreground": "#cf222e",
+            "editorGutter.addedBackground": "#2da44e",
+        });
+        let p = Palette::of(&light);
+        assert_eq!(p.bg, "#ffffff");
+        assert_eq!(p.fg, "#24292f");
+        assert_eq!(p.warn, "#bf8700");
+        assert_eq!(p.error, "#cf222e");
+        assert_eq!(p.ok, "#2da44e");
     }
 }

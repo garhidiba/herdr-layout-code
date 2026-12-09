@@ -91,7 +91,7 @@ for p in $PLATFORMS; do
   esac
   mkdir -p "$stage/b/vscode" "$stage/b/editor"
   cp -R "$mods/vscode-viewer/vscode/grammars" "$mods/vscode-viewer/vscode/index.json" "$mods/vscode-viewer/vscode/theme.json" \
-    "$mods/vscode-viewer/vscode/LICENSE-vscode-textmate.md" "$stage/b/vscode/"
+    "$mods/vscode-viewer/vscode/theme-light.json" "$mods/vscode-viewer/vscode/LICENSE-vscode-textmate.md" "$stage/b/vscode/"
   cp "$mods/vscode-viewer/editor/keymap.json" "$stage/b/editor/"
   case $p in
     windows-*)

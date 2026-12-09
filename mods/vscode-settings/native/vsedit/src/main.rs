@@ -78,14 +78,18 @@ fn vscode_dir(arg: Option<String>) -> PathBuf {
     exe.join("../mods/vscode-viewer/vscode")
 }
 
+pub(crate) fn load_theme(vscode: &Path, theme_file: &str) -> serde_json::Value {
+    let read = |name: &str| std::fs::read_to_string(vscode.join(name)).ok().and_then(|t| vscode_textmate::parse_jsonc(&t).ok());
+    read(theme_file).or_else(|| (theme_file != "theme.json").then(|| read("theme.json")).flatten()).unwrap_or(serde_json::Value::Null)
+}
+
 /// Loads the shared key table; returns the grammar index and the theme (Null when it can't be read).
-fn setup(vscode: &Path) -> Result<(serde_json::Value, serde_json::Value), String> {
+pub(crate) fn setup(vscode: &Path, theme_file: &str) -> Result<(serde_json::Value, serde_json::Value), String> {
     commands::load_commands(&vscode.join("../editor/keymap.json"))?;
     let Ok(index) = std::fs::read_to_string(vscode.join("index.json")).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())) else {
         return Err("no grammars at --vscode".into());
     };
-    let theme = std::fs::read_to_string(vscode.join("theme.json")).ok().and_then(|t| vscode_textmate::parse_jsonc(&t).ok()).unwrap_or(serde_json::Value::Null);
-    Ok((index, theme))
+    Ok((index, load_theme(vscode, theme_file)))
 }
 
 fn main() {
@@ -137,8 +141,10 @@ fn main() {
         exit(1);
     }
     let vscode = vscode_dir(vscode);
+    let (settings, _) = settings::load(&settings::settings_file());
+    let theme_file = settings.resolved_theme_file().to_string();
     // a key table this binary doesn't know (or none), no grammars: the JS editor
-    let (index, theme) = setup(&vscode).unwrap_or_else(|e| fallback(&e));
+    let (index, theme) = setup(&vscode, &theme_file).unwrap_or_else(|e| fallback(&e));
     let colors = theme.get("colors").cloned().unwrap_or(serde_json::Value::Null);
 
     let Ok(mut term) = Term::new() else { fallback("no raw mode") };
@@ -163,8 +169,8 @@ fn main() {
     let cwd = std::env::current_dir().unwrap_or_default();
     let file = normalize(&cwd.join(arg));
     let doc = open(&mut term, &file, &paint::Palette::of(&colors));
-    let hl = Highlight::start(vscode.clone(), term::wake);
-    let mut ed = Editor::new(file.clone(), doc, hl, index, &theme, vscode);
+    let hl = Highlight::start_with_theme(vscode.clone(), theme_file.clone(), term::wake);
+    let mut ed = Editor::new(file.clone(), doc, hl, index, &theme, vscode, theme_file);
     ed.install_lang_hooks();
     let message = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let m = message.clone();

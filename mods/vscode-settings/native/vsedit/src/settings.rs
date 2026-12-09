@@ -59,6 +59,8 @@ pub struct Settings {
     pub wrapping_indent: &'static str,
     /// workbench.statusBar.visible (not written into a new file): false hides the status bar (vscode-memo's)
     pub status_bar: bool,
+    /// workbench.colorTheme: "auto" | "dark" | "light"
+    pub color_theme: String,
 }
 
 impl Default for Settings {
@@ -84,6 +86,7 @@ impl Default for Settings {
             word_wrap_column: 80,
             wrapping_indent: "same",
             status_bar: true,
+            color_theme: "auto".into(),
         }
     }
 }
@@ -137,6 +140,7 @@ pub fn normalize(raw: &Value) -> Settings {
     v.cursor_blinking = pick("editor.cursorBlinking", &["blink", "smooth", "phase", "expand", "solid"], "blink");
     v.word_wrap = pick("editor.wordWrap", crate::wrap::MODES, "off");
     v.wrapping_indent = pick("editor.wrappingIndent", crate::wrap::INDENTS, "same");
+    v.color_theme = pick("workbench.colorTheme", &["auto", "dark", "light"], "auto").into();
     if let Some(c) = num("editor.wordWrapColumn").filter(|c| c.fract() == 0.0) {
         v.word_wrap_column = c.clamp(1.0, 500.0) as usize;
     }
@@ -154,6 +158,35 @@ impl Settings {
         };
         format!("\x1b[{} q", shape + (self.cursor_blinking == "solid") as u8)
     }
+
+    pub fn resolved_theme_file(&self) -> &'static str {
+        match self.color_theme.as_str() {
+            "light" => "theme-light.json",
+            "dark" => "theme.json",
+            _ => if read_appearance() == "light" { "theme-light.json" } else { "theme.json" },
+        }
+    }
+
+    pub(crate) fn resolved_theme_file_from(&self, shared: &Path) -> &'static str {
+        match self.color_theme.as_str() {
+            "light" => "theme-light.json",
+            "dark" => "theme.json",
+            _ => if read_appearance_from(shared) == "light" { "theme-light.json" } else { "theme.json" },
+        }
+    }
+}
+
+pub(crate) fn read_appearance_from(shared: &Path) -> &'static str {
+    let light = fs::read_to_string(shared)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("vscode.appearance").and_then(Value::as_str).map(|s| s == "light"))
+        .unwrap_or(false);
+    if light { "light" } else { "dark" }
+}
+
+pub fn read_appearance() -> &'static str {
+    read_appearance_from(&herdr_home().join("shared.json"))
 }
 
 pub fn read_raw(file: &Path) -> Map<String, Value> {
@@ -251,6 +284,36 @@ mod tests {
         let (v, _) = update(&file, "files.autoSave", json!("afterDelay")).unwrap();
         assert_eq!(v.auto_save, AutoSave::AfterDelay);
         assert_eq!(read_raw(&file).get("keep.me"), Some(&json!(1)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn color_theme_resolves_explicit_and_auto_from_shared_json() {
+        let dir = std::env::temp_dir().join(format!("vsedit-theme-{}", std::process::id()));
+        let shared = dir.join("shared.json");
+        fs::create_dir_all(&dir).unwrap();
+
+        let auto = normalize(&json!({}));
+        assert_eq!(auto.color_theme, "auto");
+        assert_eq!(auto.resolved_theme_file_from(&shared), "theme.json");
+
+        fs::write(&shared, r#"{"vscode.appearance":"light"}"#).unwrap();
+        assert_eq!(auto.resolved_theme_file_from(&shared), "theme-light.json");
+
+        fs::write(&shared, r#"{"vscode.appearance":"dark"}"#).unwrap();
+        assert_eq!(auto.resolved_theme_file_from(&shared), "theme.json");
+
+        let light = normalize(&json!({ "workbench.colorTheme": "light" }));
+        assert_eq!(light.resolved_theme_file_from(&shared), "theme-light.json");
+
+        fs::write(&shared, r#"{"vscode.appearance":"light"}"#).unwrap();
+        let dark = normalize(&json!({ "workbench.colorTheme": "dark" }));
+        assert_eq!(dark.resolved_theme_file_from(&shared), "theme.json");
+
+        let invalid = normalize(&json!({ "workbench.colorTheme": "sepia" }));
+        assert_eq!(invalid.color_theme, "auto");
+        assert_eq!(invalid.resolved_theme_file_from(&shared), "theme-light.json");
+
         fs::remove_dir_all(dir).unwrap();
     }
 }

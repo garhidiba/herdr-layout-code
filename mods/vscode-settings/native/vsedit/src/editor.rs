@@ -289,6 +289,8 @@ pub struct Editor {
     pub index: Value,
     pub settings: Settings,
     settings_stamp: Option<file::Stamp>,
+    shared_stamp: Option<file::Stamp>,
+    pub theme_file: String,
     pub keys: LiveKeys,
     pub message: Option<Message>,
     pub popup: Option<Popup>,
@@ -373,9 +375,10 @@ pub enum FindAct {
 
 impl Editor {
     /// `theme`: the theme file (its colors, and semantic token colors when it turns them on).
-    pub fn new(file: PathBuf, doc: Doc, hl: Highlight, index: Value, theme: &Value, vscode: PathBuf) -> Editor {
+    pub fn new(file: PathBuf, doc: Doc, hl: Highlight, index: Value, theme: &Value, vscode: PathBuf, theme_file: String) -> Editor {
         let settings_path = settings::settings_file();
         let (settings, settings_stamp) = settings::load(&settings_path);
+        let shared_stamp = file::disk_stamp(&settings::herdr_home().join("shared.json"));
         let st = DocState::new(file, doc, hl, &index, &settings);
         let now = Instant::now();
         Editor {
@@ -400,6 +403,8 @@ impl Editor {
             index,
             settings,
             settings_stamp,
+            shared_stamp,
+            theme_file,
             keys: LiveKeys::new(),
             message: None,
             popup: None,
@@ -1666,7 +1671,7 @@ impl Editor {
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let why = match file::load(file, false) {
             Ok(Ok(doc)) => {
-                let hl = Highlight::start(self.vscode.clone(), term::wake);
+                let hl = Highlight::start_with_theme(self.vscode.clone(), self.theme_file.clone(), term::wake);
                 let mut st = DocState::new(file.to_path_buf(), doc, hl, &self.index, &self.settings);
                 st.hl.reset(st.scope.as_deref(), &st.buf.lines);
                 return Some(st);
@@ -1835,9 +1840,10 @@ impl Editor {
     /// text); an edited one is told once per change and Save still asks. Its own saves, a deleted file and a file
     /// never saved change nothing. True when it acted.
     pub fn check_disk(&mut self) -> bool {
-        let Some(now) = self.doc.stamp.and(file::changed_on_disk(&self.file, self.doc.stamp)) else { return false };
+        let theme_changed = self.check_theme_files(&settings::settings_file(), &settings::herdr_home().join("shared.json"));
+        let Some(now) = self.doc.stamp.and(file::changed_on_disk(&self.file, self.doc.stamp)) else { return theme_changed };
         if self.doc.seen == Some(now) {
-            return false;
+            return theme_changed;
         }
         self.doc.seen = Some(now);
         if self.buf.dirty() {
@@ -1851,6 +1857,40 @@ impl Editor {
         self.top = top.min(self.buf.lines.len() - 1);
         self.top_sub = if self.top == top { top_sub } else { 0 };
         self.left = left;
+        true
+    }
+    fn check_theme_files(&mut self, settings_path: &Path, shared_path: &Path) -> bool {
+        let st = file::disk_stamp(settings_path);
+        let sh = file::disk_stamp(shared_path);
+        let settings_changed = st.is_some() && st != self.settings_stamp;
+        let shared_changed = sh.is_some() && sh != self.shared_stamp;
+        if !settings_changed && !shared_changed {
+            return false;
+        }
+        if settings_changed {
+            (self.settings, self.settings_stamp) = settings::load(settings_path);
+        }
+        if shared_changed {
+            self.shared_stamp = sh;
+        }
+        let next_file = self.settings.resolved_theme_file_from(shared_path);
+        if next_file == self.theme_file {
+            return false;
+        }
+        self.theme_file = next_file.to_string();
+        let theme = crate::load_theme(&self.vscode, &self.theme_file);
+        self.c = Palette::of(&theme["colors"]);
+        self.ls.sem_theme = crate::lang::semantic::SemanticTheme::of(&theme);
+        self.semantic.reset(self.buf.lines.len());
+        self.lang.sem_version = None;
+        let scope = self.scope.clone();
+        self.hl.set_theme(&self.theme_file, scope.as_deref(), &self.buf.lines);
+        for d in &mut self.docs {
+            d.semantic.reset(d.buf.lines.len());
+            d.lang.sem_version = None;
+            let s = d.scope.clone();
+            d.hl.set_theme(&self.theme_file, s.as_deref(), &d.buf.lines);
+        }
         true
     }
     fn reload(&mut self) {
@@ -2008,7 +2048,7 @@ impl Editor {
     /// unsaved changes go with it (VS Code reverts the original).
     fn save_to(&mut self, target: PathBuf) {
         let doc = Doc { lines: self.buf.lines.clone(), stamp: None, ..self.doc.clone() };
-        let hl = Highlight::start(self.vscode.clone(), term::wake);
+        let hl = Highlight::start_with_theme(self.vscode.clone(), self.theme_file.clone(), term::wake);
         let mut st = DocState::new(target.clone(), doc, hl, &self.index, &self.settings);
         st.hl.reset(st.scope.as_deref(), &st.buf.lines);
         (st.sel, st.top, st.top_sub, st.left, st.indent, st.seen_version) = (self.sel, self.top, self.top_sub, self.left, self.indent, st.buf.version);
@@ -2658,6 +2698,7 @@ pub(crate) mod tests {
         DIR.get_or_init(|| {
             let d = std::env::temp_dir().join(format!("vsedit-unit-{}", std::process::id()));
             fs::create_dir_all(&d).unwrap();
+            std::env::set_var("HERDR_APP_HOME", &d);
             std::env::set_var("VSEDIT_SETTINGS", d.join("vscode-settings.json"));
             std::env::set_var("VSEDIT_KEYBINDINGS", d.join("vscode-keybindings.json"));
             std::env::set_var("VSEDIT_BACKUPS", d.join("backups"));
@@ -2671,7 +2712,7 @@ pub(crate) mod tests {
     fn editor_on(file: &Path, doc: Doc) -> Editor {
         scratch();
         let index: Value = serde_json::from_str(&fs::read_to_string(vscode().join("index.json")).unwrap()).unwrap();
-        let mut ed = Editor::new(file.to_path_buf(), doc, Highlight::start(vscode(), || {}), index, &Value::Null, vscode());
+        let mut ed = Editor::new(file.to_path_buf(), doc, Highlight::start(vscode(), || {}), index, &Value::Null, vscode(), "theme.json".into());
         let lines = ed.buf.lines.clone();
         ed.hl.reset(ed.scope.as_deref(), &lines);
         assert!(ed.hl.wait(&lines, Instant::now() + Duration::from_secs(10), |h| h.has_lines(0, lines.len() - 1)));
@@ -3152,6 +3193,36 @@ pub(crate) mod tests {
         write_elsewhere(&a, "first, changed\n", 5);
         assert!(ed.open(&a, None, true));
         assert_eq!(ed.buf.lines, vec!["first, changed"]);
+    }
+
+    #[test]
+    fn live_theme_switching_updates_palette_and_highlighter() {
+        let dir = temp_folder("theme-switch");
+        let vscode_dir = dir.join("vscode");
+        fs::create_dir_all(&vscode_dir).unwrap();
+        fs::copy(vscode().join("index.json"), vscode_dir.join("index.json")).unwrap();
+        fs::write(vscode_dir.join("theme.json"), r##"{"name":"Dark","colors":{"editor.background":"#282c34","editor.foreground":"#abb2bf"}}"##).unwrap();
+        fs::write(vscode_dir.join("theme-light.json"), r##"{"name":"Light","colors":{"editor.background":"#ffffff","editor.foreground":"#24292f"}}"##).unwrap();
+
+        let settings_path = dir.join("vscode-settings.json");
+        let shared_path = dir.join("shared.json");
+        fs::write(&settings_path, r#"{"workbench.colorTheme":"auto"}"#).unwrap();
+        fs::write(&shared_path, r#"{"vscode.appearance":"dark"}"#).unwrap();
+
+        let index: Value = serde_json::from_str(&fs::read_to_string(vscode_dir.join("index.json")).unwrap()).unwrap();
+        let theme = crate::load_theme(&vscode_dir, "theme.json");
+        let hl = Highlight::start_with_theme(vscode_dir.clone(), "theme.json".into(), || {});
+        let mut ed = Editor::new(dir.join("a.txt"), Doc::empty(), hl, index, &theme, vscode_dir, "theme.json".into());
+        assert_eq!((ed.theme_file.as_str(), ed.c.bg.as_str(), ed.c.fg.as_str()), ("theme.json", "#282c34", "#abb2bf"));
+
+        write_elsewhere(&shared_path, r#"{"vscode.appearance":"light"}"#, 5);
+        assert!(ed.check_theme_files(&settings_path, &shared_path));
+        assert_eq!((ed.theme_file.as_str(), ed.c.bg.as_str(), ed.c.fg.as_str()), ("theme-light.json", "#ffffff", "#24292f"));
+        assert!(!ed.check_theme_files(&settings_path, &shared_path), "unchanged files do not trigger another switch");
+
+        write_elsewhere(&settings_path, r#"{"workbench.colorTheme":"dark"}"#, 10);
+        assert!(ed.check_theme_files(&settings_path, &shared_path));
+        assert_eq!((ed.theme_file.as_str(), ed.c.bg.as_str(), ed.c.fg.as_str()), ("theme.json", "#282c34", "#abb2bf"));
     }
 
     #[test]

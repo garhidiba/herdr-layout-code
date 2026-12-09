@@ -57,7 +57,9 @@ fn read_bounded_line(r: &mut impl BufRead, max: usize) -> Option<String> {
 }
 
 pub fn run(vscode: PathBuf) -> ! {
-    let (index, theme) = crate::setup(&vscode).unwrap_or_else(|e| fail(&e));
+    let (settings, _) = crate::settings::load(&crate::settings::settings_file());
+    let theme_file = settings.resolved_theme_file().to_string();
+    let (index, theme) = crate::setup(&vscode, &theme_file).unwrap_or_else(|e| fail(&e));
     let token = generate_token().unwrap_or_else(|e| fail(&e.to_string()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| fail(&e.to_string()));
     let port = listener.local_addr().map(|a| a.port()).unwrap_or_else(|e| fail(&e.to_string()));
@@ -74,7 +76,7 @@ pub fn run(vscode: PathBuf) -> ! {
     let accepted = listener.accept();
     CONNECTED.store(true, std::sync::atomic::Ordering::SeqCst); // the 20 s watchdog is only for a client that never came
     match accepted {
-        Ok((stream, _)) => serve(stream, Server::new(vscode, index, theme), &token),
+        Ok((stream, _)) => serve(stream, Server::new(vscode, index, theme, theme_file), &token),
         Err(_) => std::process::exit(1),
     }
     crate::lang::shutdown(); // the language servers end with the editor
@@ -173,6 +175,7 @@ pub struct Server {
     vscode: PathBuf,
     index: Value,
     theme: Value,
+    theme_file: String,
     pub ed: Option<Editor>,
     /// The client's view: text rows and columns.
     view: (usize, usize),
@@ -197,8 +200,8 @@ fn parse_key(chord: &str) -> Key {
 }
 
 impl Server {
-    pub fn new(vscode: PathBuf, index: Value, theme: Value) -> Server {
-        Server { vscode, index, theme, ed: None, view: (40, 120), sent: HashMap::new(), rows: vec![], state: Map::new(), seq: 0, next_poll: Instant::now(), done: false }
+    pub fn new(vscode: PathBuf, index: Value, theme: Value, theme_file: String) -> Server {
+        Server { vscode, index, theme, theme_file, ed: None, view: (40, 120), sent: HashMap::new(), rows: vec![], state: Map::new(), seq: 0, next_poll: Instant::now(), done: false }
     }
 
     /// One request; returns its replies (the frame comes from `frame`).
@@ -301,8 +304,8 @@ impl Server {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Doc::empty(), // a new file
             Err(e) => return Err(crate::errorpage::reason_of(&e)),
         };
-        let hl = Highlight::start(self.vscode.clone(), term::wake);
-        let mut ed = Editor::new(file.to_path_buf(), doc, hl, self.index.clone(), &self.theme, self.vscode.clone());
+        let hl = Highlight::start_with_theme(self.vscode.clone(), self.theme_file.clone(), term::wake);
+        let mut ed = Editor::new(file.to_path_buf(), doc, hl, self.index.clone(), &self.theme, self.vscode.clone(), self.theme_file.clone());
         ed.install_lang_hooks();
         ed.offer_backup();
         ed.note_cursor();
@@ -384,8 +387,8 @@ mod tests {
     }
     fn server() -> Server {
         scratch();
-        let (index, theme) = crate::setup(&vscode()).unwrap();
-        Server::new(vscode(), index, theme)
+        let (index, theme) = crate::setup(&vscode(), "theme.json").unwrap();
+        Server::new(vscode(), index, theme, "theme.json".into())
     }
     /// A file with `text` in its own temp folder.
     fn file(name: &str, text: &str) -> PathBuf {
