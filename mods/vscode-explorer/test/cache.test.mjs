@@ -1,7 +1,7 @@
 // node --test mods/vscode-explorer/test/cache.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshRoot, encode, decode, KEEP, MAX_AGE, MAX_CHARS } from "../cache.js";
+import { freshRoot, locationOf, encode, decode, KEEP, MAX_AGE, MAX_CHARS } from "../cache.js";
 
 const tab = (id) => ({ id });
 const panes = [
@@ -46,4 +46,32 @@ test("keeps the newest 30 under 7 days and the size cap", () => {
 test("a missing or corrupt cache is a cold load", () => {
   for (const text of [null, "", "{", '{"v":2}', '{"v":1,"saved":5}']) assert.equal(decode(text, now).saved.size, 0);
   assert.equal(decode(encode(new Map([["k", tree(now)]]), {}, now), now + MAX_AGE).saved.size, 0);
+});
+
+test("locationOf keeps lastRoot when focusing a warm or open editor with a different cwd, and follows plain shells", () => {
+  const space = { id: "s1", folder: "/w/idevo", machine: null, tabs: [tab("t1"), tab("t2"), tab("t3")] };
+  const list = [
+    { pane: "p1", tab: "t1", terminal: "sh1", cwd: "/w/aether", title: "zsh" },
+    { pane: "p2", tab: "t2", terminal: "ed1", cwd: "/w/idevo", title: "" }, // warm editor before chdir
+    { pane: "p3", tab: "t3", terminal: "ed2", cwd: "/w/other", title: "a.ts — vsedit" },
+  ];
+  const isEditor = (addr, title) => addr === "ed1" || addr === "ed2" || / — vsedit$/.test(title ?? "");
+  const lastRoot = {};
+  assert.deepEqual(locationOf(space, list, { pane: "p1", terminal: "sh1" }, lastRoot, isEditor), { cwd: "/w/aether", on: null, space: "s1" });
+  assert.deepEqual(locationOf(space, list, { pane: "p2", terminal: "ed1" }, lastRoot, isEditor), { cwd: "/w/aether", on: null, space: "s1" });
+  assert.deepEqual(locationOf(space, list, { pane: "p3", terminal: "ed2" }, lastRoot, isEditor), { cwd: "/w/aether", on: null, space: "s1" });
+  // Focusing a plain shell in another folder moves the root.
+  const moved = list.map(p => (p.pane === "p1" ? { ...p, cwd: "/w/next" } : p));
+  assert.deepEqual(locationOf(space, moved, { pane: "p1", terminal: "sh1" }, lastRoot, isEditor), { cwd: "/w/next", on: null, space: "s1" });
+});
+
+test("freshRoot prefers a non-editor terminal over an editor tab, falling back to an editor only when none exists", () => {
+  const space = { id: "s1", folder: "/w/idevo", machine: null, tabs: [tab("t1"), tab("t2")] };
+  const list = [
+    { pane: "p1", tab: "t1", terminal: "ed1", cwd: "/w/idevo", title: "a.ts — vsedit" },
+    { pane: "p2", tab: "t2", terminal: "sh1", cwd: "/w/aether", title: "zsh" },
+  ];
+  const isEditor = (addr) => addr === "ed1";
+  assert.deepEqual(freshRoot(space, list, isEditor), { cwd: "/w/aether", on: null, space: "s1" });
+  assert.deepEqual(freshRoot({ ...space, tabs: [tab("t1")] }, list, isEditor), { cwd: "/w/idevo", on: null, space: "s1" });
 });

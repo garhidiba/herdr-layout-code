@@ -57,6 +57,13 @@ export function editorFileOf(argv, labels) {
 // without its terminal's argv, which Herdr's rows for another machine's terminals may lack.
 export const isEditorTitle = (title) => /^(● )?.+ — vsedit( \(closing\))?$/.test(title ?? "");
 
+// Whether a terminal (or its pane title) is a vsedit editor, warm or open: excluded from resolving a space's project root.
+export const isEditorTerminal = (term, title) =>
+  editorFileOf(term?.argv, term?.labels) !== null
+  || Boolean(term?.labels?.["vscode.warm"])
+  || (Array.isArray(term?.argv) && term.argv.some(a => /(^|[\\/])vsedit\.(sh|ps1)$/.test(a)))
+  || isEditorTitle(title);
+
 // The shared key holding remote editors' { [address]: { argv, labels } } (details.js, from `hc get`), and
 // terminals() rows with them filled in where a row has no argv: every editorFileOf caller reads rows through this.
 export const DETAILS = "vscode-explorer.terminal-details";

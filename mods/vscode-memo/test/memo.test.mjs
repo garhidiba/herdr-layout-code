@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MEMO, MIN, MEMO_SETTINGS, GRIP, CORNER, FOOT, DEFAULT_POS, buttonRect, buttonPos, panelLayout, closesOnPress, memoTarget, memoRoot, memoLabel, clampRect, dragRect, panelRect, gitignoreAddition, dragStarted, memoSettings,
+import { MEMO, MIN, MEMO_SETTINGS, GRIP, CORNER, FOOT, DEFAULT_POS, buttonRect, buttonPos, panelLayout, closesOnPress, memoTarget, memoRoot, isEditorTerminal, memoLabel, clampRect, dragRect, panelRect, gitignoreAddition, dragStarted, memoSettings,
   joinPath, REMOTE_PREPARE, NOT_INSTALLED, WINDOWS, MEMO_SETTINGS_FILE, preparedDir, windowsPrepare, psQuote, encodeCommand, remoteEditorArgv, keysOs, appendCommand } from "../memo.js";
 
 const panes = [
@@ -56,6 +56,19 @@ test("a focused tab without a folder, or the memo's own editor, keeps the space'
   assert.deepEqual(memoRoot(winSpace, winPanes, { ...memoEditor, cwd: "C:\\elsewhere" }, last, new Set(["win-amd64/m1"])), { cwd: "C:\\project\\other", on: "win-amd64" });
   // Nothing focused into yet and a folderless tab focused: the fresh root.
   assert.deepEqual(memoRoot(winSpace, winPanes, paneFocus("win-amd64/p2"), {}), { cwd: "C:\\project\\refine-mods", on: "win-amd64" });
+});
+
+test("focusing an editor terminal keeps the space's last project, and fresh fallback prefers plain shells", () => {
+  const space = { id: "s1", folder: "/w/idevo", machine: null, tabs: [{ id: "t1" }, { id: "t2" }] };
+  const list = [
+    { pane: "p1", tab: "t1", terminal: "ed1", cwd: "/w/idevo", title: "a.ts — vsedit" },
+    { pane: "p2", tab: "t2", terminal: "sh1", cwd: "/w/aether", title: "zsh" },
+  ];
+  const isEditor = (addr, title) => isEditorTerminal(addr === "ed1" ? { labels: { "vscode.warm": "1" } } : { argv: ["/bin/zsh"] }, title);
+  const last = {};
+  assert.deepEqual(memoRoot(space, list, { pane: "p2", terminal: "sh1" }, last, new Set(), isEditor), { cwd: "/w/aether", on: null });
+  assert.deepEqual(memoRoot(space, list, { pane: "p1", terminal: "ed1" }, last, new Set(), isEditor), { cwd: "/w/aether", on: null });
+  assert.deepEqual(memoRoot(space, list, null, {}, new Set(), isEditor), { cwd: "/w/aether", on: null });
 });
 
 test("the panel's title names the memo's folder, and its machine for a remote one", () => {

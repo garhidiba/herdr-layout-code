@@ -1,7 +1,7 @@
 // node --test mods/vscode-explorer/test/paths.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, topLevelItems, extraLines, closesForDeleted, reopenClose, clipboardCommand, downloadAsked } from "../paths.js";
+import { openArgs, wantsEditor, isMarkdown, isImage, relativeTo, within, copyName, downloadName, isWindowsPath, freeName, nameProblem, menuItems, menuHeight, spaceCommand, parentOf, openWith, vscodeRemoteArgs, editorFileOf, isEditorTerminal, splitArgs, autoRevealOf, revealPath, normalPath, editorTabOf, editorPaneOf, viewerPaneOf, deleteTitle, topLevelItems, extraLines, closesForDeleted, reopenClose, clipboardCommand, downloadAsked } from "../paths.js";
 
 test("a dialog grows by the lines a long file name wraps onto, and not for a short one", () => {
   assert.equal(deleteTitle("/p/Invoice-44K7PLUN-0001 copy 2.pdf"), "Are you sure you want to delete 'Invoice-44K7PLUN-0001 copy 2.pdf'?");
@@ -331,4 +331,20 @@ test("reopenClose closes only the pane in a multi-pane tab and blocks unsaved ed
   assert.deepEqual(reopenClose({ tab: "t5", pane: "pv" }, panes, { pv: { file: "/p/a.csv", dirty: false } }), ["tab.close", { id: "t5" }]);
   assert.equal(reopenClose({ tab: "t5", pane: "pv" }, panes, { pv: { file: "/p/a.csv", dirty: true } }), null);
   assert.equal(reopenClose({ tab: "t5", pane: "pv" }, panes, {}, { pane: "pv", file: "/p/a.csv", dirty: true }), null);
+});
+
+test("isEditorTerminal tells warm, open and title-only editors apart from plain shells", () => {
+  const warmArgv = ["/bin/sh", "-c", "find", "sh", `${home}/mods/vscode-viewer/editor/vsedit.sh`, "--warm", `${home}/.vscode-warm/tb1`, "--close-on-exit"];
+  const fileArgv = ["exec", "sh", `${home}/mods/vscode-viewer/editor/vsedit.sh`, "/p/a.ts", "--close-on-exit"];
+  const winArgv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\herdr\\vsedit.ps1", "--warm", "C:\\warm\\1"];
+  assert.equal(isEditorTerminal({ argv: warmArgv, labels: { "vscode.warm": "1" } }, ""), true);
+  assert.equal(isEditorTerminal({ argv: warmArgv, labels: {} }, ""), true);
+  assert.equal(isEditorTerminal({ argv: [], labels: { "vscode.warm": "1" } }, ""), true);
+  assert.equal(isEditorTerminal({ argv: fileArgv, labels: {} }, "a.ts — vsedit"), true);
+  assert.equal(isEditorTerminal({ argv: [], labels: { "vscode.file": "/p/a.ts" } }, ""), true);
+  assert.equal(isEditorTerminal({ argv: winArgv, labels: {} }, ""), true);
+  assert.equal(isEditorTerminal(null, "a.ts — vsedit"), true);
+  assert.equal(isEditorTerminal(undefined, "● a.ts — vsedit (closing)"), true);
+  assert.equal(isEditorTerminal({ argv: ["/bin/zsh", "-l"], labels: {} }, "zsh"), false);
+  assert.equal(isEditorTerminal(null, "zsh"), false);
 });

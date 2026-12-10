@@ -20,7 +20,7 @@ import { h_flex } from "gpui-base";
 import { props, openOverlay, closeOverlay, shared, setShared, spaces, panes, terminals, theme, hc, exec, appHome,
   readTextFile, writeTextFile, nextCommand, run, focused, window } from "herdr";
 import { BUTTON, MIN, CORNER, GRIP, MEMO, memoTarget, clampRect, dragRect, buttonRect, buttonPos, closesOnPress, panelRect,
-  panelLayout, gitignoreAddition, memoSettings, dragStarted, joinPath, memoRoot, memoLabel, MEMO_SETTINGS_FILE, REMOTE_PREPARE, NOT_INSTALLED,
+  panelLayout, gitignoreAddition, memoSettings, dragStarted, joinPath, memoRoot, isEditorTerminal, memoLabel, MEMO_SETTINGS_FILE, REMOTE_PREPARE, NOT_INSTALLED,
   WINDOWS, windowsPrepare, preparedDir, appendCommand, remoteEditorArgv, keysOs } from "./memo.js";
 
 const POS = "vscode-memo.button";     // { right, bottom }: the button's spot, from the window's bottom-right corner
@@ -35,7 +35,13 @@ const MOD = "vscode-memo", ICON = "mods/vscode-memo/memo.svg", PIN = "mods/vscod
 const same = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const open = () => shared(OPEN) ?? {};
 const setOpen = (patch) => setShared(OPEN, { ...open(), ...patch });
+const DETAILS = "vscode-explorer.terminal-details";
 const live = (address) => !!address && terminals().some(t => t.address === address);
+function isEditor() {
+  const details = shared(DETAILS);
+  const byAddr = new Map(terminals().map(t => [t.address, Array.isArray(t.argv) || !details?.[t.address] ? t : { ...t, ...details[t.address] }]));
+  return (address, title) => isEditorTerminal(byAddr.get(address), title);
+}
 // Which memo the panel shows: its machine and file.
 const memoKey = (t) => JSON.stringify([t?.on ?? null, t?.path ?? null]);
 const tryClose = (id) => { if (id) try { closeOverlay(id); } catch {} };
@@ -93,7 +99,7 @@ class Host {
   // and focusing the memo's own editor keeps it.
   target() {
     const skip = new Set(Object.values(shared(EDITORS) ?? {}));
-    return memoTarget(memoRoot(spaces().find(s => s.active), panes(), focused(), this.last, skip));
+    return memoTarget(memoRoot(spaces().find(s => s.active), panes(), focused(), this.last, skip, isEditor()));
   }
 
   toggle(cx) {
@@ -153,7 +159,8 @@ class Host {
     for (let waited = 0; address && !live(address) && waited < 3000; waited += 25) await cx.sleep(25);
     if (!live(address)) return null;
     // Editors of memos no space is on any more (each space's last project) end; the rest stay for the next open.
-    const memos = new Set(spaces().map(s => memoKey(memoTarget(memoRoot(s, panes(), null, this.last)))));
+    const editor = isEditor();
+    const memos = new Set(spaces().map(s => memoKey(memoTarget(memoRoot(s, panes(), null, this.last, undefined, editor)))));
     const kept = {};
     for (const [k, a] of Object.entries({ ...(shared(EDITORS) ?? {}), [key]: address })) {
       if (memos.has(k) && live(a)) kept[k] = a; else if (live(a)) hc(["kill", a]).catch(() => {});

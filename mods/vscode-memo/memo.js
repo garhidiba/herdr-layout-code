@@ -19,22 +19,32 @@ const isWindowsPath = (p) => /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\
 // `rel` ("a/b") under `folder`, in the folder's own separators.
 export const joinPath = (folder, rel) => (isWindowsPath(folder) ? `${folder}\\${rel.replaceAll("/", "\\")}` : `${folder}/${rel}`);
 
+// Whether a terminal (or its pane title) is a vsedit editor, warm or open: excluded from resolving a space's project root.
+export function isEditorTerminal(term, title) {
+  if (typeof term?.labels?.["vscode.file"] === "string" && term.labels["vscode.file"]) return true;
+  if (term?.labels?.["vscode.warm"]) return true;
+  if (Array.isArray(term?.argv) && term.argv.some(a => /(^|[\\/])vsedit\.(sh|ps1)$/.test(a))) return true;
+  return /^(● )?.+ — vsedit( \(closing\))?$/.test(title ?? "");
+}
+
 // The project the memo belongs to, { cwd, on }, picked as the Explorer picks its tree (vscode-explorer's main.js
 // location() and cache.js freshRoot) so both show the same project: the focused terminal's folder (`f`: Herdr's
 // focused(); a terminal block's machine from its address, a pane's from the space). A focused tab without a folder
 // (an editor, a diff, or one of the memo's own editors: `skip`, their addresses) keeps the space's last project
 // (`last`: the caller's { [space id]: root }, which this updates); a space not focused into yet takes its first
-// terminal's folder, else the space's folder. null without any of them.
-export function memoRoot(space, panes, f, last, skip = new Set()) {
+// non-editor terminal's folder, else its first terminal's, else the space's folder. null without any of them.
+export function memoRoot(space, panes, f, last, skip = new Set(), isEditor = null) {
   if (!space) return null;
   const pane = f?.pane ? panes.find(p => p.pane === f.pane) : null;
   const terminal = f?.pane === null ? f?.terminal : pane?.terminal;
-  const cwd = terminal && skip.has(terminal) ? null : f?.pane === null ? f?.cwd : terminal ? pane.cwd : null;
+  const ignored = terminal && (skip.has(terminal) || isEditor?.(terminal, pane?.title));
+  const cwd = ignored ? null : f?.pane === null ? f?.cwd : terminal ? pane.cwd : null;
   const on = f?.pane === null ? (terminal?.includes("/") ? terminal.split("/")[0] : null) : space.machine ?? null;
   if (cwd) return (last[space.id] = { cwd, on });
   if (last[space.id]) return last[space.id];
   const tabs = new Set((space.tabs ?? []).map(t => t.id));
-  const first = panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd);
+  const first = panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd && !isEditor?.(p.terminal, p.title))
+    ?? panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd);
   const fresh = first?.cwd || space.folder;
   return fresh ? { cwd: fresh, on: space.machine ?? null } : null;
 }

@@ -3,8 +3,8 @@
 // Commits expand to their changed files; a file opens a diff tab (vscode-diff mod).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, appHome, notify, shared, setShared, openOverlay, layout, window, props, nextCommand } from "herdr";
-import { freshRoot, encode, decode } from "./cache.js";
+import { spaces, panes, focused, terminals, exec, readTextFile, watchFolder, theme, appHome, notify, shared, setShared, openOverlay, layout, window, props, nextCommand } from "herdr";
+import { freshRoot, locationOf, isEditorTerminal, encode, decode } from "./cache.js";
 import { createCore, relevant, stampOf, stale } from "./core.js";
 import { layoutSections, flexSection, sashPair, dragSash } from "./sections.js";
 import { syncAction, syncSteps, syncError, upstreamOf, BUSY } from "./sync.js";
@@ -30,14 +30,15 @@ const NO_PROMPT = ["GIT_TERMINAL_PROMPT=0", "GIT_MERGE_AUTOEDIT=no"];
 
 // The project you work in: the focused terminal's folder. Editor and diff tabs have no folder, so focusing
 // them keeps this space's last project instead of reloading; a fresh space starts at its first terminal's folder.
+const DETAILS = "vscode-explorer.terminal-details";
 const lastRoot = {};
+function isEditor() {
+  const details = shared(DETAILS);
+  const byAddr = new Map(terminals().map(t => [t.address, Array.isArray(t.argv) || !details?.[t.address] ? t : { ...t, ...details[t.address] }]));
+  return (address, title) => isEditorTerminal(byAddr.get(address), title);
+}
 function location() {
-  const space = spaces().find((s) => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  const cwd = f?.pane === null ? f?.cwd : pane?.terminal ? pane.cwd : null;
-  if (cwd) return (lastRoot[space?.id] = { cwd, on });
-  return lastRoot[space?.id] ?? freshRoot(space, panes());
+  return locationOf(spaces().find((s) => s.active), panes(), focused(), lastRoot, isEditor());
 }
 const key = () => JSON.stringify(location());
 // Other spaces' repos load in the background: 3s after start, 2 at a time, again every 10 minutes
@@ -227,12 +228,12 @@ export default class SourceControl extends View {
   // Spaces sharing a folder share a context, so it loads once. The shown state is never touched.
   preloadAll(cx) {
     if (this.preloading) return;
-    const all = spaces(), list = panes(), now = Date.now(), jobs = new Map();
+    const all = spaces(), list = panes(), editor = isEditor(), now = Date.now(), jobs = new Map();
     this.known = new Set(all.map((s) => s.id));
     for (const space of all) {
       if (space.machine) continue;
       // Pinned, so switching there with an editor tab focused gives this same key.
-      const loc = (lastRoot[space.id] ??= freshRoot(space, list)), context = JSON.stringify(loc);
+      const loc = (lastRoot[space.id] ??= freshRoot(space, list, editor)), context = JSON.stringify(loc);
       if (loc.cwd && context !== this.context && !(now - (this.seen.get(context)?.at ?? 0) < FRESH)) jobs.set(context, loc);
     }
     const queue = [...jobs];

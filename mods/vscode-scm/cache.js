@@ -1,10 +1,29 @@
 // What survives a restart and what the background preload needs: no Herdr imports, so node tests load it.
 
-// The root location() gives a space shown fresh: its first terminal's folder, else the space folder.
-export function freshRoot(space, panes) {
+// Whether a terminal (or its pane title) is a vsedit editor, warm or open: excluded from resolving a space's project root.
+export function isEditorTerminal(term, title) {
+  if (typeof term?.labels?.["vscode.file"] === "string" && term.labels["vscode.file"]) return true;
+  if (term?.labels?.["vscode.warm"]) return true;
+  if (Array.isArray(term?.argv) && term.argv.some(a => /(^|[\\/])vsedit\.(sh|ps1)$/.test(a))) return true;
+  return /^(● )?.+ — vsedit( \(closing\))?$/.test(title ?? "");
+}
+
+// The root location() gives a space shown fresh: its first non-editor terminal's folder, else first terminal, else space folder.
+export function freshRoot(space, panes, isEditor = () => false) {
   const tabs = new Set((space?.tabs ?? []).map(t => t.id));
-  const first = panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd);
+  const first = panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd && !isEditor(p.terminal, p.title))
+    ?? panes.find(p => tabs.has(p.tab) && p.terminal && p.cwd);
   return { cwd: first?.cwd || space?.folder, on: space?.machine ?? null };
+}
+
+// The project you work in: the focused non-editor terminal's folder. Editor and diff tabs keep this space's last project.
+export function locationOf(space, panes, focused, lastRoot, isEditor = () => false) {
+  const pane = focused?.pane ? panes.find(p => p.pane === focused.pane) : null;
+  const terminal = focused?.pane === null ? focused.terminal : pane?.terminal;
+  const on = focused?.pane === null ? (terminal?.includes("/") ? terminal.split("/")[0] : null) : space?.machine ?? null;
+  const cwd = terminal && isEditor(terminal, pane?.title) ? null : focused?.pane === null ? focused?.cwd : terminal ? pane.cwd : null;
+  if (cwd) return (lastRoot[space?.id] = { cwd, on });
+  return lastRoot[space?.id] ?? freshRoot(space, panes, isEditor);
 }
 
 export const KEEP = 30, MAX_AGE = 7 * 864e5, MAX_CHARS = 1e6;

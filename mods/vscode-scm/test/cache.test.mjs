@@ -1,7 +1,7 @@
 // node --test mods/vscode-scm/test/cache.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshRoot, encode, decode, KEEP, MAX_AGE, MAX_CHARS } from "../cache.js";
+import { freshRoot, locationOf, isEditorTerminal, encode, decode, KEEP, MAX_AGE, MAX_CHARS } from "../cache.js";
 
 test("a fresh space starts at its first terminal's folder, else its folder; spaces on one folder share a key", () => {
   const panes = [{ pane: "p1", tab: "t1", terminal: "a", cwd: "/w/app" }, { pane: "p2", tab: "t2", terminal: null, mod: "x", cwd: null }];
@@ -56,4 +56,18 @@ test("keeps the newest 30 under 7 days and the size cap", () => {
 
 test("a missing or corrupt cache is a cold load", () => {
   for (const text of [null, "", "{", '{"v":2}', '{"v":1,"seen":7}']) assert.equal(decode(text, now).seen.size, 0);
+});
+
+test("locationOf and freshRoot ignore editor terminals and keep { cwd, on } shape", () => {
+  const space = { id: "s1", folder: "/w/idevo", machine: null, tabs: [{ id: "t1" }, { id: "t2" }] };
+  const panes = [
+    { pane: "p1", tab: "t1", terminal: "ed1", cwd: "/w/idevo", title: "a.ts — vsedit" },
+    { pane: "p2", tab: "t2", terminal: "sh1", cwd: "/w/aether", title: "zsh" },
+  ];
+  const isEditor = (addr, title) => isEditorTerminal(addr === "ed1" ? { labels: { "vscode.warm": "1" } } : { argv: ["/bin/zsh"] }, title);
+  assert.deepEqual(freshRoot(space, panes, isEditor), { cwd: "/w/aether", on: null });
+  const lastRoot = {};
+  assert.deepEqual(locationOf(space, panes, { pane: "p2", terminal: "sh1" }, lastRoot, isEditor), { cwd: "/w/aether", on: null });
+  assert.deepEqual(locationOf(space, panes, { pane: "p1", terminal: "ed1" }, lastRoot, isEditor), { cwd: "/w/aether", on: null });
+  assert.equal("space" in lastRoot.s1, false);
 });

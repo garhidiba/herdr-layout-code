@@ -6,12 +6,12 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, terminals, machines, exec, hc, readTextFile, watchFolder, theme, window, appHome, props, shared, setShared, notify, nextCommand, openOverlay, layout } from "herdr";
-import { freshRoot, encode, decode } from "./cache.js";
+import { freshRoot, locationOf, encode, decode } from "./cache.js";
 import { ExplorerMenu, ExplorerDialog, TabMenu, openMenu, explorerAction, download, DOWNLOAD, refreshKey, openFile, splitOpen, remote, warm, REVEAL, terminalRows, IMAGE_OPEN } from "./menu.js";
 import { OPEN_AT } from "./split.js";
 import { WARM } from "./warm.js";
 import { createCore, relevant, stampOf, stale } from "./core.js";
-import { editorFileOf, autoRevealOf, revealPath, within, isImage, DETAILS, downloadAsked } from "./paths.js";
+import { editorFileOf, isEditorTerminal, autoRevealOf, revealPath, within, isImage, DETAILS, downloadAsked } from "./paths.js";
 import { treeAction, step } from "./keys.js";
 import { emptySel, selectOne, toggleOne, selectRange, extendStep, selectAll, pruneBelow, selectedRows, topLevelRows } from "./selection.js";
 import { keysOs } from "./remote.js";
@@ -41,13 +41,12 @@ const DRAG_BACK = "vscode-tabs.drag-back";
 // The project you work in: the focused terminal's folder. Editor and diff tabs have no folder, so focusing
 // them keeps this space's last project instead of reloading; a fresh space starts at its first terminal's folder.
 const lastRoot = {};
+function isEditor() {
+  const byAddr = new Map(terminalRows().map(t => [t.address, t]));
+  return (address, title) => isEditorTerminal(byAddr.get(address), title);
+}
 function location() {
-  const space = spaces().find(s => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  const cwd = f?.pane === null ? f?.cwd : pane?.terminal ? pane.cwd : null;
-  if (cwd) return (lastRoot[space?.id] = { cwd, on, space: space?.id });
-  return lastRoot[space?.id] ?? freshRoot(space, panes());
+  return locationOf(spaces().find(s => s.active), panes(), focused(), lastRoot, isEditor());
 }
 const key = () => JSON.stringify(location());
 // Remote editors' inline suggestions through this desktop (desktop.js).
@@ -217,12 +216,12 @@ export default class Files extends View {
   // Spaces sharing a folder load it once. The shown tree is never touched.
   preloadAll(cx) {
     if (this.preloading) return;
-    const all = spaces(), list = panes(), now = Date.now(), roots = new Map();
+    const all = spaces(), list = panes(), editor = isEditor(), now = Date.now(), roots = new Map();
     this.known = new Set(all.map(s => s.id));
     for (const space of all) {
       if (space.machine) continue;
       // Pinned, so switching there with an editor tab focused gives this same key.
-      const loc = (lastRoot[space.id] ??= freshRoot(space, list)), k = JSON.stringify(loc);
+      const loc = (lastRoot[space.id] ??= freshRoot(space, list, editor)), k = JSON.stringify(loc);
       if (!loc.cwd || k === this.context?.key || now - (this.saved.get(k)?.at ?? 0) < FRESH) continue;
       const root = JSON.stringify([loc.cwd, loc.on]);
       roots.set(root, [...(roots.get(root) ?? []), k]);
