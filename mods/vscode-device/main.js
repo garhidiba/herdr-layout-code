@@ -15,7 +15,7 @@ import { createWatcher, stopMirror, STATE, MIRRORS, FOCUS, KICK, COLUMN, PASS_MS
 import { deviceKey, deviceName, deviceKind, stateNote, isReady } from "./devices.js";
 import { mirrorReach, popoutArgv, popoutName, hcRunArgs, parseTunnel, fnv } from "./remote.js";
 import { frameDirKey, frameRelPath } from "./frames.js";
-import { fitStageSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "./pointer.js";
+import { fitStageSize, targetMaxSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "./pointer.js";
 import { keyCommand, rotateCommand, screenshotCommand, shotName, linkCommand, logArgv, simulatorCommand,
   tapCommand, swipeCommand, REDUCE_MOTION } from "./actions.js";
 
@@ -28,6 +28,7 @@ const ACTIONS_H = 78;
 const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
 const FRAME_POLL_MS = 65;
 const SCROLL_THROTTLE_MS = 120;
+const RESIZE_DEBOUNCE_MS = 600;
 const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findNode(c, id)).find(Boolean) ?? null;
 const activeMachine = () => spaces().find(s => s.active)?.machine ?? null;
 const isNodeShown = (tree, id) => { const n = findNode(tree, id); return Boolean(n && !n.hidden); };
@@ -72,6 +73,8 @@ export default class Devices extends View {
     this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
     this.lastScrollAt = 0;             // scroll wheel throttle timestamp
+    this.resizeSeq = 0;
+    this.pendingMax = null;            // { key, maxSize } debounced resolution update
     this.busy = new Set();             // "<key> <action>" running
     this.scope = "active";             // "active": active space's machine | "all": every machine
     // InputStates must be created only in init() (Herdr rejects creating one during render).
@@ -124,6 +127,33 @@ export default class Devices extends View {
       if (found) return found;
     }
     return mirrors[0];
+  }
+
+  stageFit(meta = null) {
+    const wide = this.isTab && (this.width ?? 0) >= 680;
+    const maxW = wide ? Math.max(220, (this.width ?? 900) - 260 - 32) : Math.max(180, (this.width ?? 360) - 24);
+    const maxH = wide
+      ? Math.max(260, (this.height ?? 600) - 150)
+      : (this.height ? Math.max(220, Math.min(480, Math.round((this.height - 150) * 0.65))) : 420);
+    return fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
+  }
+
+  scheduleResize(key, machine, serial, maxSize, cx) {
+    if (this.pendingMax?.key === key && this.pendingMax.maxSize === maxSize) return;
+    const seq = ++this.resizeSeq;
+    this.pendingMax = { key, maxSize };
+    cx.spawn(async (cx) => {
+      await cx.sleep(RESIZE_DEBOUNCE_MS);
+      if (this.resizeSeq !== seq) return;
+      this.pendingMax = null;
+      const list = shared(MIRRORS) ?? [];
+      const idx = list.findIndex(w => w.machine === machine && w.serial === serial);
+      if (idx < 0 || (list[idx].maxSize ?? 1080) === maxSize) return;
+      const next = list.slice();
+      next[idx] = { ...next[idx], maxSize };
+      setShared(MIRRORS, next);
+      setShared(KICK, Date.now());
+    });
   }
 
   async pollFrame(mirror, cx) {
@@ -257,11 +287,13 @@ export default class Devices extends View {
       const space = spaces().some(s => (s.machine ?? null) === m.machine);
       this.stageLinkTo = (url, cx) => runAct("link", linkCommand(dObj, url))(cx);
 
-      const maxW = wide ? Math.max(220, (this.width ?? 900) - 260 - 32) : Math.max(180, (this.width ?? 360) - 24);
-      const maxH = wide
-        ? Math.max(260, (this.height ?? 600) - 150)
-        : (this.height ? Math.max(220, Math.min(480, Math.round((this.height - 150) * 0.65))) : 420);
-      const fit = fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
+      const fit = this.stageFit(meta);
+      if (android) {
+        const wantMax = targetMaxSize(fit.width, fit.height);
+        const curMax = m.maxSize ?? 1080;
+        if (wantMax !== curMax) this.scheduleResize(key, m.machine, m.serial, wantMax, cx);
+        else if (this.pendingMax?.key === key) { this.resizeSeq += 1; this.pendingMax = null; }
+      }
       const dw = meta?.deviceWidth ?? 1080;
       const dh = meta?.deviceHeight ?? 2400;
 
@@ -384,11 +416,13 @@ export default class Devices extends View {
           .on_click((_e, cx) => {
             this.stageKey = key;
             if (this.open === key) this.open = null;
+            const initFit = this.stageFit(this.frames.get(key) ?? null);
             setShared(MIRRORS, [...(shared(MIRRORS) ?? []), {
               machine,
               serial: d.serial,
               platform: d.platform,
               title: `${deviceName(d)} (${machine ?? "this computer"})`,
+              ...(d.platform === "android" ? { maxSize: targetMaxSize(initFit.width, initFit.height) } : {}),
               started: 0,
               tries: 0,
             }]);

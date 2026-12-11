@@ -178,3 +178,30 @@ test("autoOpen + autoMirror does not set FOCUS for a device that is already bein
   assert.deepEqual(w.shared.get(MIRRORS).map(m => m.serial), ["emulator-5554"]);
   assert.equal(w.shared.get(FOCUS), undefined);
 });
+
+test("watcher switches Android mirror resolution without dropping it, adopts suffixed terminals, and stopMirror kills suffixed terminals", async () => {
+  const { w, io, watcher } = world();
+  w.devices[""] = [["emulator-5554", "device"]];
+  const name720 = mirrorName(null, "emulator-5554", 720);
+  const name1440 = mirrorName(null, "emulator-5554", 1440);
+
+  // Adopt a mirror already running with a resolution suffix
+  w.shared.set(MIRRORS, [{ machine: null, serial: "emulator-5554", platform: "android", title: "Pixel 8", maxSize: 720, started: 1, tries: 0 }]);
+  w.live.add(name720);
+  await watcher.pass(null, false);
+  assert.equal(w.shared.get(MIRRORS).length, 1);
+  assert.ok(w.live.has(name720));
+
+  // Switch maxSize to 1440 -> stops 720, starts 1440, keeps mirror
+  w.shared.set(MIRRORS, [{ ...w.shared.get(MIRRORS)[0], maxSize: 1440 }]);
+  await watcher.pass(null, false);
+  assert.equal(w.shared.get(MIRRORS).length, 1);
+  assert.equal(w.shared.get(MIRRORS)[0].maxSize, 1440);
+  assert.ok(!w.live.has(name720), "old resolution terminal stopped");
+  assert.ok(w.live.has(name1440), "new resolution terminal started");
+
+  // stopMirror kills the suffixed terminal and clears MIRRORS
+  await stopMirror(io, null, "emulator-5554");
+  assert.deepEqual(w.shared.get(MIRRORS), []);
+  assert.ok(!w.live.has(name1440), "suffixed terminal killed by stopMirror");
+});

@@ -10,7 +10,7 @@ register("./stub/loader.mjs", import.meta.url);
 const { world } = await import("./stub/herdr.mjs");
 const { texts, byId, call, fakeCx } = await import("./stub/ui.mjs");
 const { default: Devices } = await import("../main.js");
-const { STATE, MIRRORS, FOCUS } = await import("../watch.js");
+const { STATE, MIRRORS, FOCUS, KICK } = await import("../watch.js");
 const { deviceKey } = await import("../devices.js");
 const { frameDirKey } = await import("../frames.js");
 
@@ -351,4 +351,66 @@ test("double-buffered stage renders prevFrame under current frame to avoid decod
   tree = draw(view);
   assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
   assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
+});
+
+test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize and KICK, and preserves frames during transition", async () => {
+  const view = setup({ props: { tab: true } });
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+
+  // Start mirroring at default narrow size
+  await click(draw(view), `mirror-${key}`);
+  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1080);
+
+  // Feed a live frame so we can verify it is preserved during resolution switch
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  assert.equal(view.frames.get(key)?.frame, "f-000001.jpg");
+
+  // Controlled sleep cx to test 600ms debounce cancellation
+  const sleepers = [];
+  const makeCx = () => {
+    const cx = {
+      notified: 0,
+      notify() { cx.notified++; },
+      stop_propagation() {},
+      sleep(ms) { return new Promise(resolve => sleepers.push({ ms, resolve })); },
+      spawn(fn) { fn(cx); },
+    };
+    return cx;
+  };
+
+  // First resize to 900x800 (fit height 650 * 2 = 1300 -> bucket 1440)
+  const cx1 = makeCx();
+  call(draw(view), "device-column", "on_size_change")({ width: 900, height: 800 }, cx1);
+  view.render(cx1);
+  assert.equal(sleepers.length, 1);
+  assert.equal(sleepers[0].ms, 600);
+
+  // Before 600ms fires, resize again to 1200x1050 (fit height 900 * 2 = 1800 -> bucket 1920)
+  const cx2 = makeCx();
+  call(draw(view), "device-column", "on_size_change")({ width: 1200, height: 1050 }, cx2);
+  view.render(cx2);
+  assert.equal(sleepers.length, 2);
+  assert.equal(sleepers[1].ms, 600);
+
+  // Even if another render occurs at the same size (e.g. frame poll), it does not reset the timer
+  view.render(cx2);
+  assert.equal(sleepers.length, 2);
+
+  // Resolve the superseded first timer -> must NOT update MIRRORS
+  const kickBefore = world.shared.get(KICK);
+  sleepers[0].resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1080, "superseded resize timer does not apply");
+
+  // Resolve the latest timer -> updates maxSize to 1920 and triggers KICK
+  sleepers[1].resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1920);
+  assert.ok(world.shared.get(KICK) >= kickBefore && world.shared.get(KICK) > 0);
+  assert.equal(view.frames.get(key)?.frame, "f-000001.jpg", "previous frame preserved during resolution switch");
 });

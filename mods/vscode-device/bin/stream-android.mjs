@@ -3,13 +3,13 @@
 // scrcpy-server (raw H.264 over adb forward) -> ffmpeg MJPEG pipe -> atomic frame files.
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { createJpegSplitter, frameName, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
 
 function parseArgs(argv) {
-  const out = { maxSize: 720, maxFps: 15, port: 27183 };
+  const out = { maxSize: 1080, maxFps: 15, port: 27183 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--serial") out.serial = argv[++i];
@@ -92,6 +92,9 @@ async function main() {
   const scid = ((randomBytes(4).readUInt32BE(0) & 0x7fffffff) >>> 0).toString(16).padStart(8, "0");
 
   mkdirSync(opts.outDir, { recursive: true });
+  const ownerFile = join(opts.outDir, "owner.txt");
+  const ownerId = `${scid}:${process.pid}`;
+  writeFileSync(ownerFile, ownerId);
 
   let dims = { width: 1080, height: 2400 };
   try {
@@ -111,8 +114,12 @@ async function main() {
     try { ffmpegChild?.kill("SIGTERM"); } catch {}
     try { serverChild?.kill("SIGTERM"); } catch {}
     try { adb(["shell", "pkill", "-f", `scrcpy.Server.*scid=${scid}`], { timeout: 3000 }); } catch {}
-    try { adb(["forward", "--remove", `tcp:${opts.port}`], { timeout: 3000 }); } catch {}
-    try { rmSync(opts.outDir, { recursive: true, force: true }); } catch {}
+    let isOwner = false;
+    try { isOwner = readFileSync(ownerFile, "utf8").trim() === ownerId; } catch {}
+    if (isOwner) {
+      try { adb(["forward", "--remove", `tcp:${opts.port}`], { timeout: 3000 }); } catch {}
+      try { rmSync(opts.outDir, { recursive: true, force: true }); } catch {}
+    }
   };
 
   const exitClean = (code = 0) => {
@@ -157,7 +164,7 @@ async function main() {
       "-flags", "low_delay",
       "-f", "h264", "-i", "pipe:0",
       "-pix_fmt", "yuvj420p", "-strict", "unofficial",
-      "-f", "mjpeg", "-q:v", "6", "-flush_packets", "1", "pipe:1",
+      "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
     ],
     { env, stdio: ["pipe", "pipe", "pipe"] },
   );

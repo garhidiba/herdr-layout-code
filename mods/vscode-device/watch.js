@@ -5,7 +5,7 @@
 // Herdr's calls come in as `io`, so node tests drive it with stand-ins.
 import { SCAN, parseScan, arrivals, isReady, deviceKey, deviceName, deviceKind } from "./devices.js";
 import { parseRequest, parseCommand } from "./requests.js";
-import { planMirrors, mirrorName, hcRunArgs, mirrorReach, PREFIX } from "./remote.js";
+import { planMirrors, mirrorName, isMirrorFor, hcRunArgs, mirrorReach, PREFIX } from "./remote.js";
 import { DEPS_CHECK, parseDepsCheck } from "./actions.js";
 
 export const COLUMN = "device-panel";
@@ -100,7 +100,7 @@ export function createWatcher(io) {
     const running = new Set((list.terminals ?? []).filter(t => t.state === "live" && t.name?.startsWith(PREFIX)).map(t => t.name));
     let wanted = io.shared(MIRRORS) ?? [];
     // After a restart or a reload: mirrors still running are taken over; ones that ended meanwhile are forgotten.
-    if (!adopted) { adopted = true; wanted = wanted.filter(w => !w.started || running.has(mirrorName(w.machine, w.serial))); }
+    if (!adopted) { adopted = true; wanted = wanted.filter(w => !w.started || [...running].some(n => isMirrorFor(n, w.machine, w.serial))); }
     const plan = planMirrors({ wanted, scans, machines: rows, running, before, now, deps, appHome: io.appHome?.() ?? "" });
     before = running;
     if (!same(plan.wanted, wanted)) io.setShared(MIRRORS, plan.wanted);
@@ -188,7 +188,21 @@ export function createWatcher(io) {
 }
 
 // The column's Stop: no longer wanted, and its terminal ended now (the next pass ends the tunnel).
-export function stopMirror(io, machine, serial) {
-  io.setShared(MIRRORS, (io.shared(MIRRORS) ?? []).filter(w => !(w.machine === machine && w.serial === serial)));
-  return io.hc(["kill", mirrorName(machine, serial)]).catch(() => {});
+export async function stopMirror(io, machine, serial) {
+  const list = io.shared(MIRRORS) ?? [];
+  const entry = list.find(w => w.machine === machine && w.serial === serial);
+  io.setShared(MIRRORS, list.filter(w => !(w.machine === machine && w.serial === serial)));
+  const targets = new Set([
+    mirrorName(machine, serial, entry && (entry.platform ?? "android") === "android" ? entry.maxSize : null),
+  ]);
+  try {
+    const r = await io.hc(["ls", "--json"]);
+    if (r?.code === 0) {
+      const parsed = JSON.parse(r.stdout);
+      for (const t of parsed?.terminals ?? []) {
+        if (t.name && isMirrorFor(t.name, machine, serial)) targets.add(t.name);
+      }
+    }
+  } catch {}
+  await Promise.all([...targets].map(name => io.hc(["kill", name]).catch(() => {})));
 }

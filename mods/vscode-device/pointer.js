@@ -15,6 +15,19 @@ export function fitStageSize({ deviceWidth, deviceHeight, maxWidth, maxHeight })
   };
 }
 
+// Snaps the longest physical display dimension to 4 scrcpy max_size buckets to avoid frequent stream restarts.
+export function targetMaxSize(fitWidth, fitHeight, dpr = 2) {
+  if (!Number.isFinite(fitWidth) || !Number.isFinite(fitHeight) || fitWidth <= 0 || fitHeight <= 0) {
+    return 1080;
+  }
+  const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 2;
+  const longest = Math.max(fitWidth, fitHeight) * scale;
+  if (longest <= 800) return 720;
+  if (longest <= 1200) return 1080;
+  if (longest <= 1600) return 1440;
+  return 1920;
+}
+
 // Maps an element-local pointer position and its bounds into clamped integer device coordinates.
 export function mapPointerToDevice(localPosition, bounds, deviceWidth, deviceHeight) {
   if (!localPosition || !bounds) return null;

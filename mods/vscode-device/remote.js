@@ -18,7 +18,14 @@ export const GRACE = 6000;
 export const TUNNEL_TRIES = 3;
 
 export const PREFIX = "vsd-";
-export const mirrorName = (machine, serial) => `vsd-m-${fnv(`${machine ?? ""}\u0000${serial}`)}`;
+export const mirrorName = (machine, serial, maxSize = null) => {
+  const base = `vsd-m-${fnv(`${machine ?? ""}\u0000${serial}`)}`;
+  return Number.isFinite(maxSize) && maxSize > 0 ? `${base}-${maxSize}` : base;
+};
+export function isMirrorFor(name, machine, serial) {
+  const base = mirrorName(machine, serial);
+  return name === base || name.startsWith(`${base}-`);
+}
 export const popoutName = (machine, serial) => `vsd-p-${fnv(`${machine ?? ""}\u0000${serial}`)}`;
 export const tunnelName = (machine, adb, video) => `vsd-t-${fnv(machine)}-${adb}-${video}`;
 export function parseTunnel(name) {
@@ -56,14 +63,14 @@ export function tunnelArgv(target, adb, stream) {
 // Embedded stream workers: all dynamic values passed as positional parameters, never interpolated.
 export const ANDROID_STREAM = `${TOOLS_PATH}
 if [ -n "$5" ]; then
-  exec node "$1" --serial "$2" --out-dir "$3" --port "$4" --adb-socket "$5"
+  exec node "$1" --serial "$2" --out-dir "$3" --port "$4" --max-size "$6" --adb-socket "$5"
 fi
-exec node "$1" --serial "$2" --out-dir "$3" --port "$4"`;
+exec node "$1" --serial "$2" --out-dir "$3" --port "$4" --max-size "$6"`;
 
 export const IOS_STREAM = `${TOOLS_PATH}
 exec node "$1" --udid "$2" --out-dir "$3"`;
 
-export function mirrorArgv(serial, outDir, { platform = "android", appHome = "", port = 27183, tunnel = null } = {}) {
+export function mirrorArgv(serial, outDir, { platform = "android", appHome = "", port = 27183, tunnel = null, maxSize = 1080 } = {}) {
   const bin = appHome ? `${appHome}/mods/vscode-device/bin` : "mods/vscode-device/bin";
   if (platform === "ios") {
     return ["sh", "-c", IOS_STREAM, "herdr-vscode", `${bin}/stream-ios.mjs`, serial, outDir];
@@ -75,6 +82,7 @@ export function mirrorArgv(serial, outDir, { platform = "android", appHome = "",
     outDir,
     String(port),
     tunnel ? `tcp:127.0.0.1:${tunnel.adb}` : "",
+    String(maxSize || 1080),
   ];
 }
 
@@ -137,10 +145,17 @@ export function planMirrors({ wanted, scans, machines, running, before = new Set
   const drop = (w, why) => dropped.push({ ...w, why });
   const framesRoot = appHome ? `${appHome}/mods/vscode-device/.frames` : "mods/vscode-device/.frames";
 
+  const mirrorKey = (w) => mirrorName(w.machine, w.serial, (w.platform ?? "android") === "android" ? w.maxSize : null);
+
   for (const w0 of wanted ?? []) {
     const platform = w0.platform ?? "android";
     const w = { started: 0, tries: 0, platform, ...w0 };
-    const name = mirrorName(w.machine, w.serial), live = running.has(name);
+    const name = mirrorKey(w), live = running.has(name);
+    const switching = !live && (
+      [...running].some(n => n !== name && isMirrorFor(n, w.machine, w.serial))
+      || [...before].some(n => n !== name && isMirrorFor(n, w.machine, w.serial))
+    );
+    if (switching) w.started = 0;
     const outDir = `${framesRoot}/${frameDirKey(w.machine, w.serial)}`;
     const scan = scans?.[w.machine ?? ""];
     if (scan && !scan.error && !(scan.devices ?? []).some(d => d.serial === w.serial && (d.state === "device" || d.state === "booted"))) {
@@ -154,7 +169,7 @@ export function planMirrors({ wanted, scans, machines, running, before = new Set
       if (live) w.started ||= now;
       else if (w.started) { if (now - w.started > GRACE) { drop(w, before.has(name) ? "closed" : "failed"); continue; } }
       else {
-        start.push({ name, argv: mirrorArgv(w.serial, outDir, { platform, appHome, port: localStreamPort(w.serial), tunnel: null }) });
+        start.push({ name, argv: mirrorArgv(w.serial, outDir, { platform, appHome, port: localStreamPort(w.serial), tunnel: null, maxSize: w.maxSize || 1080 }) });
         w.started = now;
       }
       keep.push(w);
@@ -178,15 +193,15 @@ export function planMirrors({ wanted, scans, machines, running, before = new Set
     if (live) { w.started ||= now; w.tries = 0; }
     else if (w.started) { if (now - w.started > GRACE) { drop(w, before.has(name) ? "closed" : "failed"); continue; } }
     else if (before.has(tunnel.name)) {
-      start.push({ name, argv: mirrorArgv(w.serial, outDir, { platform, appHome, port: tunnel.video + slot, tunnel }) });
+      start.push({ name, argv: mirrorArgv(w.serial, outDir, { platform, appHome, port: tunnel.video + slot, tunnel, maxSize: w.maxSize || 1080 }) });
       w.started = now;
     }
     keep.push(w);
   }
 
-  const mirrors = new Set(keep.map(w => mirrorName(w.machine, w.serial)));
+  const mirrors = new Set(keep.map(mirrorKey));
   const remote = new Set(keep.filter(w => w.machine && tunnels.has(fnv(w.machine))).map(w => fnv(w.machine)));
-  const lost = new Set(keep.filter(w => w.machine && !tunnels.has(fnv(w.machine))).map(w => mirrorName(w.machine, w.serial)));
+  const lost = new Set(keep.filter(w => w.machine && !tunnels.has(fnv(w.machine))).map(mirrorKey));
   const stop = [...running].filter(n => {
     if (n.startsWith("vsd-m-")) return !mirrors.has(n) || lost.has(n);
     const t = parseTunnel(n);

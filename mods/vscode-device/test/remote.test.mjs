@@ -131,6 +131,7 @@ test("a remote mirror: the -L tunnel first, stream-android.mjs once the tunnel w
     `/app/mods/vscode-device/.frames/${frameDirKey("orangepi", "R5CT")}`,
     "51230",
     "tcp:127.0.0.1:23456",
+    "1080",
   ]);
   const m = mirrorName("orangepi", "R5CT"), live = new Set([tunnel, m]);
   const p4 = planMirrors({ ...base, wanted: p3.wanted, scans, running: live, before: live, now: 9000 });
@@ -194,11 +195,11 @@ test("stream and popout sh scripts pass all arguments safely without shell inter
 
   assert.deepEqual(
     runArgv(mirrorArgv("emulator-5554", "/tmp/out $(touch pwn)", { platform: "android", appHome: "/app", port: 27183, tunnel: null }), "node-args"),
-    ["/app/mods/vscode-device/bin/stream-android.mjs", "--serial", "emulator-5554", "--out-dir", "/tmp/out $(touch pwn)", "--port", "27183"],
+    ["/app/mods/vscode-device/bin/stream-android.mjs", "--serial", "emulator-5554", "--out-dir", "/tmp/out $(touch pwn)", "--port", "27183", "--max-size", "1080"],
   );
   assert.deepEqual(
-    runArgv(mirrorArgv("R5CT", "/tmp/out", { platform: "android", appHome: "/app", port: 51230, tunnel: { adb: 23456, video: 51230 } }), "node-args"),
-    ["/app/mods/vscode-device/bin/stream-android.mjs", "--serial", "R5CT", "--out-dir", "/tmp/out", "--port", "51230", "--adb-socket", "tcp:127.0.0.1:23456"],
+    runArgv(mirrorArgv("R5CT", "/tmp/out", { platform: "android", appHome: "/app", port: 51230, tunnel: { adb: 23456, video: 51230 }, maxSize: 1440 }), "node-args"),
+    ["/app/mods/vscode-device/bin/stream-android.mjs", "--serial", "R5CT", "--out-dir", "/tmp/out", "--port", "51230", "--max-size", "1440", "--adb-socket", "tcp:127.0.0.1:23456"],
   );
   assert.deepEqual(
     runArgv(mirrorArgv("SIM-1", "/tmp/out", { platform: "ios", appHome: "/app" }), "node-args"),
@@ -212,4 +213,26 @@ test("stream and popout sh scripts pass all arguments safely without shell inter
     runArgv(popoutArgv("192.168.0.10:5555", "t", { adb: 23456, video: 51230 }), "scrcpy-args"),
     ["ADB_SERVER_SOCKET=tcp:127.0.0.1:23456", "-s", "192.168.0.10:5555", "--window-title", "t", "--tunnel-forward", "--port", `51230:${51230 + VIDEO_PORTS - 1}`],
   );
+});
+
+test("adaptive resolution: mirrorName appends maxSize suffix and planMirrors switches streams without dropping the mirror", () => {
+  const baseName = mirrorName(null, "emulator-5554");
+  const name720 = mirrorName(null, "emulator-5554", 720);
+  const name1440 = mirrorName(null, "emulator-5554", 1440);
+  assert.equal(name720, `${baseName}-720`);
+  assert.equal(name1440, `${baseName}-1440`);
+  assert.match(name1440, /^[a-z0-9_-]{1,32}$/);
+
+  const scans = { "": scanOf("emulator-5554") };
+  // Running at 720 for well past GRACE, then maxSize changes to 1440
+  const running = new Set([name720]);
+  const wanted = [want(null, "emulator-5554", { maxSize: 1440, started: 1000 })];
+  const p = planMirrors({ ...base, wanted, scans, running, before: running, now: 1000 + GRACE + 5000 });
+  assert.deepEqual(p.dropped, [], "resolution switch must not drop the mirror as closed/failed");
+  assert.deepEqual(p.stop, [name720]);
+  assert.deepEqual(p.start.map(s => s.name), [name1440]);
+  assert.equal(p.start[0].argv[9], "1440");
+  assert.equal(p.wanted.length, 1);
+  assert.equal(p.wanted[0].maxSize, 1440);
+  assert.equal(p.wanted[0].started, 1000 + GRACE + 5000);
 });

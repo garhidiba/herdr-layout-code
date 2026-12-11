@@ -2,7 +2,7 @@
 // coordinate mapping, tap/swipe gesture classification, and scroll wheel to swipe translation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fitStageSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "../pointer.js";
+import { fitStageSize, targetMaxSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "../pointer.js";
 
 test("fitStageSize preserves device aspect ratio within maxWidth and maxHeight", () => {
   // Portrait 1080x2400 inside 320x420 -> height-limited: width = round(420 * 1080 / 2400) = 189
@@ -72,4 +72,28 @@ test("scrollToSwipe turns vertical scroll wheel events into clamped device swipe
   );
   assert.ok(up.y2 > up.y1, "positive delta.y swipes downward to scroll content up");
   assert.equal(scrollToSwipe({ delta: { x: 0, y: 0 }, local_position: { x: 100, y: 200 }, bounds }, 1080, 2400), null);
+});
+
+test("targetMaxSize snaps longest logical side * dpr into 4 resolution buckets", () => {
+  // Bucket 1: longest * dpr <= 800 -> 720
+  assert.equal(targetMaxSize(180, 350), 720);
+  assert.equal(targetMaxSize(180, 400), 720);
+  // Bucket 2: 800 < longest * dpr <= 1200 -> 1080
+  assert.equal(targetMaxSize(180, 401), 1080);
+  assert.equal(targetMaxSize(270, 600), 1080);
+  // Bucket 3: 1200 < longest * dpr <= 1600 -> 1440
+  assert.equal(targetMaxSize(270, 601), 1440);
+  assert.equal(targetMaxSize(360, 800), 1440);
+  // Bucket 4: longest * dpr > 1600 -> 1920
+  assert.equal(targetMaxSize(360, 801), 1920);
+  assert.equal(targetMaxSize(600, 1200), 1920);
+  // Landscape uses the longest side (width)
+  assert.equal(targetMaxSize(700, 320), 1440);
+  // Custom dpr
+  assert.equal(targetMaxSize(500, 900, 1), 1080);
+  // Invalid or missing dimensions default to 1080
+  assert.equal(targetMaxSize(0, 400), 1080);
+  assert.equal(targetMaxSize(300, 0), 1080);
+  assert.equal(targetMaxSize(null, undefined), 1080);
+  assert.equal(targetMaxSize(NaN, 500), 1080);
 });
