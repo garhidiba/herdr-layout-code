@@ -170,23 +170,23 @@ test("Embedded Screen Stage renders polled JPEG frames, handles tap/swipe/scroll
   // Tap (< 10px local travel) -> adb shell input tap
   const bounds = { x: 0, y: 0, width: 180, height: 400 };
   const tapCx = fakeCx();
-  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 90, y: 200 }, bounds }, tapCx);
-  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 92, y: 202 }, bounds }, tapCx);
+  call(tree, "stage-hit", "on_mouse_down")({ local_position: { x: 90, y: 200 }, bounds }, tapCx);
+  call(tree, "stage-hit", "on_mouse_up")({ local_position: { x: 92, y: 202 }, bounds }, tapCx);
   await tapCx.idle();
   assert.deepEqual(world.execs.at(-1)[1].slice(-3), ["emulator-5554", "552", "1212"]);
   assert.match(world.execs.at(-1)[1][1], /input tap/);
 
   // Swipe (>= 10px local travel) -> adb shell input swipe
   const swipeCx = fakeCx();
-  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 90, y: 300 }, bounds }, swipeCx);
-  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 90, y: 100 }, bounds }, swipeCx);
+  call(tree, "stage-hit", "on_mouse_down")({ local_position: { x: 90, y: 300 }, bounds }, swipeCx);
+  call(tree, "stage-hit", "on_mouse_up")({ local_position: { x: 90, y: 100 }, bounds }, swipeCx);
   await swipeCx.idle();
   assert.match(world.execs.at(-1)[1][1], /input swipe/);
   assert.deepEqual(world.execs.at(-1)[1].slice(-6, -1), ["emulator-5554", "540", "1800", "540", "600"]);
 
   // Scroll wheel -> short vertical swipe
   const scrollCx = fakeCx();
-  call(tree, "stage-screen", "on_scroll_wheel")({ delta: { x: 0, y: -40 }, local_position: { x: 90, y: 200 }, bounds }, scrollCx);
+  call(tree, "stage-hit", "on_scroll_wheel")({ delta: { x: 0, y: -40 }, local_position: { x: 90, y: 200 }, bounds }, scrollCx);
   await scrollCx.idle();
   assert.match(world.execs.at(-1)[1][1], /input swipe/);
 
@@ -632,13 +632,13 @@ test("real-time scrcpy file control IPC sends down/move/up/scroll/key without sp
   const bounds = { x: 0, y: 0, width: 189, height: 420 };
 
   const cx = fakeCx();
-  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 94.5, y: 210 }, bounds }, cx);
+  call(tree, "stage-hit", "on_mouse_down")({ local_position: { x: 94.5, y: 210 }, bounds }, cx);
   await cx.idle();
-  call(tree, "stage-screen", "on_mouse_move")({ local_position: { x: 94.5, y: 105 }, bounds }, cx);
+  call(tree, "stage-hit", "on_mouse_move")({ position: { x: 94.5, y: 105 }, bounds }, cx);
   await cx.idle();
-  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 94.5, y: 105 }, bounds }, cx);
+  call(tree, "stage-hit", "on_mouse_up")({ position: { x: 94.5, y: 105 }, bounds }, cx);
   await cx.idle();
-  call(tree, "stage-screen", "on_scroll_wheel")({ local_position: { x: 94.5, y: 210 }, bounds, delta: { x: 0, y: -20 } }, cx);
+  call(tree, "stage-hit", "on_scroll_wheel")({ local_position: { x: 94.5, y: 210 }, bounds, delta: { x: 0, y: -20 } }, cx);
   await cx.idle();
   call(tree, "stage-rail-home", "on_click")({}, cx);
   await cx.idle();

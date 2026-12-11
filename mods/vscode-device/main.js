@@ -94,6 +94,7 @@ export default class Devices extends View {
     this.height = null;
     this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
+    this.screenBounds = null;          // cached stage-hit bounds for move/release fallback
     this.lastMoveAt = 0;               // pointer move throttle timestamp
     this.lastScrollAt = 0;             // scroll wheel throttle timestamp
     this.ctrlSeq = 0;                  // monotonic counter for file-based control IPC
@@ -205,7 +206,7 @@ export default class Devices extends View {
     try { parsed = JSON.parse(raw); } catch { return; }
     if (!parsed?.frame) return;
     const prev = this.frames.get(key);
-    if (prev?.frame !== parsed.frame || prev?.deviceWidth !== parsed.deviceWidth || prev?.deviceHeight !== parsed.deviceHeight) {
+    if (prev?.frame !== parsed.frame || prev?.deviceWidth !== parsed.deviceWidth || prev?.deviceHeight !== parsed.deviceHeight || prev?.ctrlReady !== parsed.ctrlReady) {
       const prevFrame = prev?.frame && prev.frame !== parsed.frame ? prev.frame : (prev?.prevFrame ?? null);
       this.frames.set(key, { ...parsed, prevFrame });
       cx.notify();
@@ -229,6 +230,15 @@ export default class Devices extends View {
     const r = await exec(program, args, { on: machine, timeout: 30000 });
     if (r.code !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.code}`).trim());
     return r.stdout;
+  }
+
+  pointerToDevice(e, dw, dh, fit) {
+    if (e?.bounds?.width > 0 && e?.bounds?.height > 0) this.screenBounds = e.bounds;
+    const b = (e?.bounds?.width > 0 && e?.bounds?.height > 0) ? e.bounds : this.screenBounds;
+    const lp = e?.local_position ?? (e?.position && b && Number.isFinite(b.x) && Number.isFinite(b.y)
+      ? { x: e.position.x - b.x, y: e.position.y - b.y }
+      : null);
+    return mapPointerToDevice(lp, b ?? { width: fit.width, height: fit.height }, dw, dh);
   }
 
   // Sends a real-time control message via file IPC in `.frames/<dirKey>/c-NNNNNN.json`; returns false if unavailable.
@@ -390,12 +400,19 @@ export default class Devices extends View {
 
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
         .rounded(8).overflow_hidden().bg("#111318").border_1().border_color(t.border)
-        .when(android, el => el.cursor_pointer()
+        .when(live && Boolean(meta?.prevFrame), el => el.child(image(frameRelPath(dirKey, meta.prevFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))
+        .when(live, el => el.child(image(frameRelPath(dirKey, meta.frame)).id("stage-image").absolute().left(0).top(0).size_full()))
+        .when(!live, el => el.child(div().text_size(12).text_color(t.dim)
+          .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
+          .child("Starting screen…")))
+        .when(android, el => el.child(div().id("stage-hit").absolute().left(0).top(0).size_full().cursor_pointer()
           .on_mouse_down("left", (e, cx) => {
             cx.stop_propagation();
-            const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh);
+            const pt = this.pointerToDevice(e, dw, dh, fit);
             if (!pt) return;
-            this.down = { key, localX: e.local_position.x, localY: e.local_position.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() };
+            const b = e?.bounds ?? this.screenBounds;
+            const lp = e?.local_position ?? (e?.position && b ? { x: e.position.x - b.x, y: e.position.y - b.y } : { x: 0, y: 0 });
+            this.down = { key, dirKey, machine: m.machine, serial: m.serial, dw, dh, fit, ctrlReady: Boolean(meta?.ctrlReady), localX: lp.x, localY: lp.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() };
             this.lastMoveAt = 0;
             if (meta?.ctrlReady) this.sendControl(dirKey, { type: "touch", action: "down", x: pt.x, y: pt.y }, cx);
           })
@@ -403,7 +420,7 @@ export default class Devices extends View {
             if (!this.down || this.down.key !== key || !meta?.ctrlReady) return;
             const now = Date.now();
             if (now - this.lastMoveAt < MOVE_THROTTLE_MS) return;
-            const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh);
+            const pt = this.pointerToDevice(e, dw, dh, fit);
             if (!pt) return;
             this.lastMoveAt = now;
             this.sendControl(dirKey, { type: "touch", action: "move", x: pt.x, y: pt.y }, cx);
@@ -413,10 +430,12 @@ export default class Devices extends View {
             const down = this.down;
             this.down = null;
             if (!down || down.key !== key) return;
-            const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh);
+            const pt = this.pointerToDevice(e, dw, dh, fit);
             if (!pt) return;
             if (meta?.ctrlReady && this.sendControl(dirKey, { type: "touch", action: "up", x: pt.x, y: pt.y }, cx)) return;
-            const g = classifyGesture(down, { localX: e.local_position.x, localY: e.local_position.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() });
+            const b = e?.bounds ?? this.screenBounds;
+            const lp = e?.local_position ?? (e?.position && b ? { x: e.position.x - b.x, y: e.position.y - b.y } : { x: down.localX, y: down.localY });
+            const g = classifyGesture(down, { localX: lp.x, localY: lp.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() });
             if (!g) return;
             if (g.kind === "tap") this.sendInput(m.machine, tapCommand(m.serial, g.x, g.y), cx);
             else this.sendInput(m.machine, swipeCommand(m.serial, g.x1, g.y1, g.x2, g.y2, g.durationMs), cx);
@@ -428,7 +447,7 @@ export default class Devices extends View {
               const dx = e.delta?.x ?? 0, dy = e.delta?.y ?? 0;
               const h = Math.max(-1, Math.min(1, dx / 40)), v = Math.max(-1, Math.min(1, dy / 40));
               if (h === 0 && v === 0) return;
-              const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh) ?? { x: Math.round(dw / 2), y: Math.round(dh / 2) };
+              const pt = this.pointerToDevice(e, dw, dh, fit) ?? { x: Math.round(dw / 2), y: Math.round(dh / 2) };
               this.lastScrollAt = now;
               this.sendControl(dirKey, { type: "scroll", x: pt.x, y: pt.y, h, v }, cx);
               return;
@@ -437,12 +456,7 @@ export default class Devices extends View {
             if (!sw) return;
             this.lastScrollAt = now;
             this.sendInput(m.machine, swipeCommand(m.serial, sw.x1, sw.y1, sw.x2, sw.y2, sw.durationMs), cx);
-          }))
-        .when(live && Boolean(meta?.prevFrame), el => el.child(image(frameRelPath(dirKey, meta.prevFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))
-        .when(live, el => el.child(image(frameRelPath(dirKey, meta.frame)).id("stage-image").absolute().left(0).top(0).size_full()))
-        .when(!live, el => el.child(div().text_size(12).text_color(t.dim)
-          .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
-          .child("Starting screen…")));
+          })));
 
       const railBtn = (id, iconName, tip, onClick, { isBusy = false, active = false } = {}) =>
         div().id(id).size(36).flex().flex_none().items_center().justify_center().rounded(7)
@@ -653,6 +667,13 @@ export default class Devices extends View {
           cx.notify();
         }
       })
+      .when(Boolean(this.down), el => el.on_mouse_up("left", (e, cx) => {
+        const down = this.down;
+        this.down = null;
+        if (!down) return;
+        const pt = this.pointerToDevice({ position: e?.position }, down.dw, down.dh, down.fit) ?? { x: down.deviceX, y: down.deviceY };
+        if (down.ctrlReady) this.sendControl(down.dirKey, { type: "touch", action: "up", x: pt.x, y: pt.y }, cx);
+      }))
       .when(Boolean(this.listDrag), el => el
         .on_mouse_move((e, cx) => {
           const drag = this.listDrag;
