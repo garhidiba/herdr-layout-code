@@ -8,9 +8,10 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createJpegSplitter, frameName, maxFrameSeq, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
+import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
-  const out = { maxSize: 1080, maxFps: 15, port: 27183 };
+  const out = { maxSize: 1080, maxFps: 24, port: 27183 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--serial") out.serial = argv[++i];
@@ -82,7 +83,7 @@ function connectFirstByte(port, { deadlineMs = 3000, retryMs = 100 } = {}) {
   });
 }
 
-export function writeFrameAtomic(outDir, seq, jpeg, dims) {
+export function writeFrameAtomic(outDir, seq, jpeg, dims, ctrlPort = null) {
   const file = frameName(seq);
   const tmpImg = join(outDir, `${file}.tmp`);
   const dstImg = join(outDir, file);
@@ -95,13 +96,14 @@ export function writeFrameAtomic(outDir, seq, jpeg, dims) {
     frame: file,
     deviceWidth: dims.width,
     deviceHeight: dims.height,
+    ...(Number.isFinite(ctrlPort) ? { ctrlPort } : {}),
     at: Date.now(),
   }));
   renameSync(metaTmp, metaDst);
   return file;
 }
 
-export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 1 }) {
+export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 1, ctrlPort = null }) {
   try {
     const png = execFileSync("adb", ["-s", serial, "exec-out", "screencap", "-p"], {
       env,
@@ -126,7 +128,7 @@ export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 
       },
     );
     if (!jpeg || jpeg.length === 0) return false;
-    writeFrameAtomic(outDir, seq, jpeg, dims);
+    writeFrameAtomic(outDir, seq, jpeg, dims, ctrlPort);
     return true;
   } catch {
     return false;
@@ -154,19 +156,18 @@ async function main() {
     if (parsed) dims = parsed;
   } catch {}
 
-  let seq = maxFrameSeq(readdirSync(opts.outDir));
-  if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1 })) {
-    seq += 1;
-  }
-
   let serverChild = null;
   let ffmpegChild = null;
   let sock = null;
+  let ctrlSock = null;
+  let ctrlServer = null;
   let cleaned = false;
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    try { ctrlServer?.close(); } catch {}
+    try { ctrlSock?.destroy(); } catch {}
     try { sock?.destroy(); } catch {}
     try { ffmpegChild?.kill("SIGTERM"); } catch {}
     try { serverChild?.kill("SIGTERM"); } catch {}
@@ -187,6 +188,33 @@ async function main() {
   process.on("SIGINT", () => exitClean(0));
   process.on("exit", cleanup);
 
+  ctrlServer = net.createServer((client) => {
+    let lineBuf = "";
+    client.on("data", (chunk) => {
+      lineBuf += chunk.toString("utf8");
+      for (;;) {
+        const nl = lineBuf.indexOf("\n");
+        if (nl < 0) break;
+        const line = lineBuf.slice(0, nl).trim();
+        lineBuf = lineBuf.slice(nl + 1);
+        if (!line || !ctrlSock || ctrlSock.destroyed) continue;
+        try {
+          const msg = JSON.parse(line);
+          for (const pkt of encodeControlMessage(msg, dims)) ctrlSock.write(pkt);
+        } catch {}
+      }
+    });
+    client.on("error", () => {});
+  });
+  const ctrlPort = await new Promise((resolve) => {
+    ctrlServer.listen(0, "127.0.0.1", () => resolve(ctrlServer.address().port));
+  });
+
+  let seq = maxFrameSeq(readdirSync(opts.outDir));
+  if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlPort })) {
+    seq += 1;
+  }
+
   adb(["push", serverPath, "/data/local/tmp/scrcpy-server.jar"]);
   adb(["forward", `tcp:${opts.port}`, `localabstract:scrcpy_${scid}`]);
 
@@ -200,9 +228,10 @@ async function main() {
       "cleanup=false",
       "tunnel_forward=true",
       "send_dummy_byte=false",
+      "send_device_meta=false",
+      "send_frame_meta=false",
       "audio=false",
-      "control=false",
-      "raw_stream=true",
+      "control=true",
       `max_size=${opts.maxSize}`,
       `max_fps=${opts.maxFps}`,
     ],
@@ -212,6 +241,8 @@ async function main() {
 
   const conn = await connectFirstByte(opts.port);
   sock = conn.sock;
+  ctrlSock = net.connect({ host: "127.0.0.1", port: opts.port });
+  ctrlSock.on("error", () => {});
 
   ffmpegChild = spawn(
     "ffmpeg",
@@ -228,7 +259,7 @@ async function main() {
 
   const push = createJpegSplitter((jpeg) => {
     seq += 1;
-    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims);
+    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, ctrlPort);
 
     try {
       for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
@@ -243,8 +274,23 @@ async function main() {
   sock.on("error", () => exitClean(1));
   ffmpegChild.stdin.on("error", () => {});
 
-  ffmpegChild.stdin.write(conn.firstChunk);
-  sock.pipe(ffmpegChild.stdin);
+  // Strip the 12-byte scrcpy codec meta header (codec_id + width + height) before piping raw H.264 to ffmpeg.
+  let codecHeader = conn.firstChunk;
+  if (codecHeader.length >= 12) {
+    if (codecHeader.length > 12) ffmpegChild.stdin.write(codecHeader.subarray(12));
+    codecHeader = null;
+  }
+  sock.on("data", (chunk) => {
+    if (codecHeader) {
+      codecHeader = Buffer.concat([codecHeader, chunk]);
+      if (codecHeader.length < 12) return;
+      const rest = codecHeader.subarray(12);
+      codecHeader = null;
+      if (rest.length) ffmpegChild.stdin.write(rest);
+      return;
+    }
+    ffmpegChild.stdin.write(chunk);
+  });
   sock.resume();
 }
 

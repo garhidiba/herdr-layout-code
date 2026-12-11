@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 
 register("./stub/loader.mjs", import.meta.url);
 const { world } = await import("./stub/herdr.mjs");
+const { sockets, resetNet } = await import("./stub/net.mjs");
 const { texts, byId, call, fakeCx } = await import("./stub/ui.mjs");
 const { default: Devices } = await import("../main.js");
 const { STATE, MIRRORS, FOCUS, KICK } = await import("../watch.js");
@@ -612,4 +613,47 @@ test("devices-list-sash resizes device list in stacked and wide 2-column layouts
   tree = draw(tabView);
   assert.equal(call(tree, "devices-list", "w"), initListW + 80);
   assert.equal(world.shared.get("vscode-device.list-size")?.w, initListW + 80);
+});
+
+test("real-time scrcpy control socket sends down/move/up/scroll/key without spawning adb", async () => {
+  resetNet();
+  const view = setup();
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  await click(draw(view), `mirror-${key}`);
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, ctrlPort: 45678, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+
+  world.execCalls = [];
+  const tree = draw(view);
+  const bounds = { x: 0, y: 0, width: 189, height: 420 };
+
+  const cx = fakeCx();
+  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 94.5, y: 210 }, bounds }, cx);
+  await cx.idle();
+  call(tree, "stage-screen", "on_mouse_move")({ local_position: { x: 94.5, y: 105 }, bounds }, cx);
+  await cx.idle();
+  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 94.5, y: 105 }, bounds }, cx);
+  await cx.idle();
+  call(tree, "stage-screen", "on_scroll_wheel")({ local_position: { x: 94.5, y: 210 }, bounds, delta: { x: 0, y: -20 } }, cx);
+  await cx.idle();
+  call(tree, "stage-rail-home", "on_click")({}, cx);
+  await cx.idle();
+
+  assert.equal(world.execCalls.length, 0, "no adb shell input processes spawned when ctrlPort is active");
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].port, 45678);
+  const msgs = sockets[0].written.map(line => JSON.parse(line));
+  assert.deepEqual(msgs.map(m => [m.type, m.action ?? null]), [
+    ["touch", "down"],
+    ["touch", "move"],
+    ["touch", "up"],
+    ["scroll", null],
+    ["key", null],
+  ]);
+  assert.equal(msgs[4].keycode, 3);
+
+  view.close();
+  assert.equal(sockets[0].closed, true);
 });
