@@ -1,6 +1,7 @@
 // A stand-in for Herdr's `herdr` module, its state in `world` for the test to set and read.
 export const world = {
-  shared: new Map(), spaces: [{ id: "s1", active: true, machine: null }], layout: null, props: {}, execs: [], runs: [], notes: [], hcs: [], overlays: [],
+  shared: new Map(), files: new Map(), spaces: [{ id: "s1", active: true, machine: null }], layout: null, props: {}, execs: [], runs: [], notes: [], hcs: [], overlays: [],
+  window: { visible: true },
   exec: async () => ({ code: 0, stdout: "", stderr: "" }),
 };
 export const exec = (cmd, args, opt) => { world.execs.push([cmd, args, opt]); return world.exec(cmd, args, opt); };
@@ -13,9 +14,9 @@ export const spaces = () => world.spaces;
 export const layout = () => world.layout;
 export const props = () => world.props;
 export const openOverlay = (spec) => { world.overlays.push(spec); return "o"; };
-export const readTextFile = async () => null;
+export const readTextFile = async (p) => world.files.get(p) ?? null;
 export const appHome = () => "/tmp/herdr-home";
 export const nextCommand = () => new Promise(() => {});
 export const checking = () => true;
-export const window = () => null;
+export const window = () => world.window;
 export const theme = () => new Proxy({}, { get: (_t, k) => `#${String(k)}` });

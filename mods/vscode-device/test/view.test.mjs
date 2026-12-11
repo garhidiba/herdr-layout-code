@@ -12,15 +12,17 @@ const { texts, byId, call, fakeCx } = await import("./stub/ui.mjs");
 const { default: Devices } = await import("../main.js");
 const { STATE, MIRRORS, FOCUS } = await import("../watch.js");
 const { deviceKey } = await import("../devices.js");
+const { frameDirKey } = await import("../frames.js");
 
 const shipped = JSON.parse(readFileSync(new URL("../../../layouts/vscode.json", import.meta.url), "utf8"));
 const emu = { platform: "android", serial: "emulator-5554", state: "device", model: "Pixel 8", emulator: true };
 const usb = { platform: "android", serial: "R5CT", state: "unauthorized", model: null, emulator: false };
 const sim = { platform: "ios", serial: "SIM-1", state: "booted", model: "iPhone 15", runtime: "iOS 17.5", emulator: true };
-function setup({ devices = [emu, usb, sim], machines = [], scrcpy = true, active = null } = {}) {
-  Object.assign(world, { shared: new Map(), execs: [], runs: [], notes: [], hcs: [], overlays: [], props: {}, layout: structuredClone(shipped) });
+function setup({ devices = [emu, usb, sim], machines = [], scrcpy = true, deps = null, active = null } = {}) {
+  Object.assign(world, { shared: new Map(), files: new Map(), execs: [], runs: [], notes: [], hcs: [], overlays: [], props: {}, layout: structuredClone(shipped), window: { visible: true } });
   world.spaces = [{ id: "s1", active: true, machine: active }, ...machines.map((m, i) => ({ id: `r${i}`, active: false, machine: m.name }))];
-  world.shared.set(STATE, { active, scrcpy, machines: [
+  const resolvedDeps = deps ?? (typeof scrcpy === "boolean" ? { ffmpeg: true, scrcpy, scrcpyServer: scrcpy } : null);
+  world.shared.set(STATE, { active, scrcpy, deps: resolvedDeps, machines: [
     { name: null, kind: "local", state: "connected", adb: "ok", devices, error: null },
     ...machines.map(m => ({ kind: "ssh", state: "connected", adb: "ok", error: null, target: `root@${m.name}`, ...m })),
   ] });
@@ -55,9 +57,12 @@ test("Mirror asks for a mirror; the same button reads Starting… then Stop, and
   assert.equal(world.hcs.at(-1)[0], "kill");
 });
 
-test("no Mirror without scrcpy, or for a device behind a --via machine; it says why", () => {
+test("no Mirror without scrcpy or ffmpeg, or for a device behind a --via machine; it says why", () => {
   let tree = draw(setup({ scrcpy: false }));
-  assert.match(call(tree, `mirror-${deviceKey(null, "emulator-5554")}`, "tooltip"), /scrcpy isn't installed/);
+  assert.match(call(tree, `mirror-${deviceKey(null, "emulator-5554")}`, "tooltip"), /scrcpy/);
+  assert.equal(call(tree, `mirror-${deviceKey(null, "emulator-5554")}`, "on_click"), null);
+  tree = draw(setup({ deps: { ffmpeg: false, scrcpy: true, scrcpyServer: true } }));
+  assert.match(call(tree, `mirror-${deviceKey(null, "emulator-5554")}`, "tooltip"), /ffmpeg/);
   assert.equal(call(tree, `mirror-${deviceKey(null, "emulator-5554")}`, "on_click"), null);
   const view = setup({ devices: [], machines: [{ name: "fly", kind: "via", devices: [emu] }], active: "fly" });
   tree = draw(view);
@@ -135,6 +140,80 @@ test("nothing yet, then nothing found: it says what to do", () => {
   const view = setup({ devices: [] });
   world.shared.delete(STATE);
   assert.ok(texts(draw(view)).includes("Looking for devices…"));
-  world.shared.set(STATE, { active: null, scrcpy: true, machines: [{ name: null, kind: "local", state: "connected", adb: "ok", devices: [], error: null }] });
+  world.shared.set(STATE, { active: null, scrcpy: true, deps: { ffmpeg: true, scrcpy: true, scrcpyServer: true }, machines: [{ name: null, kind: "local", state: "connected", adb: "ok", devices: [], error: null }] });
   assert.ok(texts(draw(view)).some(s => /Start an emulator/.test(s)));
+});
+
+test("Embedded Screen Stage renders polled JPEG frames, handles tap/swipe/scroll, Pop out, and Stop", async () => {
+  const view = setup();
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  await click(draw(view), `mirror-${key}`);
+
+  // Before the first frame lands, the stage shows Starting screen…
+  let tree = draw(view);
+  assert.ok(byId(tree, "device-stage"), "stage renders above the device list");
+  assert.ok(texts(byId(tree, "device-stage")).some(s => /Starting/.test(s)));
+
+  // Feed a meta.json frame and poll once
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  const pollCx = fakeCx();
+  await view.pollFrame(view.activeMirror(), pollCx);
+  assert.equal(pollCx.notified, 1);
+
+  tree = draw(view);
+  const imgNode = byId(tree, "stage-image");
+  assert.ok(imgNode);
+  assert.equal(imgNode.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+
+  // Tap (< 10px local travel) -> adb shell input tap
+  const bounds = { x: 0, y: 0, width: 180, height: 400 };
+  const tapCx = fakeCx();
+  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 90, y: 200 }, bounds }, tapCx);
+  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 92, y: 202 }, bounds }, tapCx);
+  await tapCx.idle();
+  assert.deepEqual(world.execs.at(-1)[1].slice(-3), ["emulator-5554", "552", "1212"]);
+  assert.match(world.execs.at(-1)[1][1], /input tap/);
+
+  // Swipe (>= 10px local travel) -> adb shell input swipe
+  const swipeCx = fakeCx();
+  call(tree, "stage-screen", "on_mouse_down")({ local_position: { x: 90, y: 300 }, bounds }, swipeCx);
+  call(tree, "stage-screen", "on_mouse_up")({ local_position: { x: 90, y: 100 }, bounds }, swipeCx);
+  await swipeCx.idle();
+  assert.match(world.execs.at(-1)[1][1], /input swipe/);
+  assert.deepEqual(world.execs.at(-1)[1].slice(-6, -1), ["emulator-5554", "540", "1800", "540", "600"]);
+
+  // Scroll wheel -> short vertical swipe
+  const scrollCx = fakeCx();
+  call(tree, "stage-screen", "on_scroll_wheel")({ delta: { x: 0, y: -40 }, local_position: { x: 90, y: 200 }, bounds }, scrollCx);
+  await scrollCx.idle();
+  assert.match(world.execs.at(-1)[1][1], /input swipe/);
+
+  // Compact control bar has Home, Back, Recents, Rotate, Screenshot, Logcat, Open
+  const ctrlTexts = texts(byId(tree, "stage-controls"));
+  for (const label of ["Home", "Back", "Recents", "Rotate", "Screenshot", "Logcat", "Open"]) {
+    assert.ok(ctrlTexts.includes(label), `stage controls include ${label}`);
+  }
+
+  // Pop out launches external scrcpy via hc
+  await click(tree, "stage-popout");
+  assert.equal(world.hcs.at(-1)[0], "run");
+  assert.ok(world.hcs.at(-1).some(a => typeof a === "string" && a.includes("scrcpy")));
+
+  // Stop ends the mirror and hides the stage
+  await click(tree, "stage-stop");
+  assert.deepEqual(world.shared.get(MIRRORS), []);
+  assert.equal(byId(draw(view), "device-stage"), null);
+});
+
+test("local iOS Simulator uses embedded Mirror button and Pop out opens Simulator app", async () => {
+  const view = setup();
+  const key = deviceKey(null, "SIM-1");
+  await click(draw(view), `mirror-${key}`);
+  assert.deepEqual(world.shared.get(MIRRORS).map(m => [m.serial, m.platform]), [["SIM-1", "ios"]]);
+  const tree = draw(view);
+  assert.ok(byId(tree, "device-stage"));
+  await click(tree, "stage-popout");
+  assert.deepEqual(world.execs.at(-1).slice(0, 2), ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", "SIM-1"]]);
 });

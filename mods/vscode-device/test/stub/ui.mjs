@@ -18,6 +18,7 @@ const el = () => {
 export class View {}
 export const div = el, h_flex = el, v_flex = el;
 export const svg = (path) => { const e = el(); e.calls.push(["svg", path]); return e; };
+export const image = (path) => { const e = el(); e.calls.push(["image", path]); return e; };
 export const Input = { new: () => el() };
 export const InputState = {
   new: () => { let v = ""; const on = {}; return { on: (e, h) => { on[e] = h; }, handlers: on, value: () => v, set_value: (x) => { v = x; } }; },
