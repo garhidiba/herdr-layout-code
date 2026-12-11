@@ -9,7 +9,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import * as fs from "fs/promises";
-import net from "net";
 import { exec, hc, run, notify, shared, setShared, spaces, layout, theme, props, openOverlay, readTextFile, appHome,
   nextCommand, checking, window } from "herdr";
 import { createWatcher, stopMirror, STATE, MIRRORS, FOCUS, KICK, COLUMN, PASS_MS } from "./watch.js";
@@ -97,7 +96,7 @@ export default class Devices extends View {
     this.down = null;                  // active pointer press on the stage screen
     this.lastMoveAt = 0;               // pointer move throttle timestamp
     this.lastScrollAt = 0;             // scroll wheel throttle timestamp
-    this.ctrl = null;                  // persistent { key, port, sock, connecting, queue } scrcpy control socket
+    this.ctrlSeq = 0;                  // monotonic counter for file-based control IPC
     this.resizeSeq = 0;
     this.pendingMax = null;            // { key, maxSize } debounced resolution update
     this.busy = new Set();             // "<key> <action>" running
@@ -131,8 +130,6 @@ export default class Devices extends View {
   }
 
   close() {
-    try { this.ctrl?.sock?.close(); } catch {}
-    this.ctrl = null;
     return this.watch?.close();
   }
 
@@ -234,43 +231,14 @@ export default class Devices extends View {
     return r.stdout;
   }
 
-  // Sends a real-time control message over the persistent scrcpy control socket; returns false if unavailable.
-  sendControl(key, port, msg, cx) {
-    if (!Number.isFinite(port) || port <= 0) return false;
-    const line = `${JSON.stringify(msg)}\n`;
-    if (this.ctrl && (this.ctrl.key !== key || this.ctrl.port !== port)) {
-      try { this.ctrl.sock?.close(); } catch {}
-      this.ctrl = null;
-    }
-    if (!this.ctrl) {
-      const ctrl = { key, port, sock: null, connecting: true, queue: [line] };
-      this.ctrl = ctrl;
-      cx.spawn(async () => {
-        try {
-          const sock = await net.connect("127.0.0.1", port);
-          if (this.ctrl !== ctrl) { try { sock.close(); } catch {} return; }
-          ctrl.sock = sock;
-          ctrl.connecting = false;
-          while (ctrl.queue.length && this.ctrl === ctrl) {
-            await sock.write(ctrl.queue.shift());
-          }
-        } catch {
-          if (this.ctrl === ctrl) this.ctrl = null;
-        }
-      });
-      return true;
-    }
-    if (this.ctrl.connecting) {
-      if (this.ctrl.queue.length < 32) this.ctrl.queue.push(line);
-      return true;
-    }
-    const ctrl = this.ctrl;
+  // Sends a real-time control message via file IPC in `.frames/<dirKey>/c-NNNNNN.json`; returns false if unavailable.
+  sendControl(dirKey, msg, cx) {
+    if (!dirKey) return false;
+    const seq = String(++this.ctrlSeq).padStart(6, "0");
+    const file = `${appHome()}/mods/vscode-device/.frames/${dirKey}/c-${seq}.json`;
+    const body = JSON.stringify(msg);
     cx.spawn(async () => {
-      try { await ctrl.sock.write(line); }
-      catch {
-        try { ctrl.sock?.close(); } catch {}
-        if (this.ctrl === ctrl) this.ctrl = null;
-      }
+      try { await fs.writeFile(file, body); } catch {}
     });
     return true;
   }
@@ -388,10 +356,6 @@ export default class Devices extends View {
 
       const stopOne = (item, ik, cx) => {
         this.frames.delete(ik);
-        if (this.ctrl?.key === ik) {
-          try { this.ctrl.sock?.close(); } catch {}
-          this.ctrl = null;
-        }
         if (this.stageKey === ik) this.stageKey = null;
         stopMirror({ shared, setShared, hc }, item.machine, item.serial);
         cx.notify();
@@ -433,16 +397,16 @@ export default class Devices extends View {
             if (!pt) return;
             this.down = { key, localX: e.local_position.x, localY: e.local_position.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() };
             this.lastMoveAt = 0;
-            if (meta?.ctrlPort) this.sendControl(key, meta.ctrlPort, { type: "touch", action: "down", x: pt.x, y: pt.y }, cx);
+            if (meta?.ctrlReady) this.sendControl(dirKey, { type: "touch", action: "down", x: pt.x, y: pt.y }, cx);
           })
           .on_mouse_move((e, cx) => {
-            if (!this.down || this.down.key !== key || !meta?.ctrlPort) return;
+            if (!this.down || this.down.key !== key || !meta?.ctrlReady) return;
             const now = Date.now();
             if (now - this.lastMoveAt < MOVE_THROTTLE_MS) return;
             const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh);
             if (!pt) return;
             this.lastMoveAt = now;
-            this.sendControl(key, meta.ctrlPort, { type: "touch", action: "move", x: pt.x, y: pt.y }, cx);
+            this.sendControl(dirKey, { type: "touch", action: "move", x: pt.x, y: pt.y }, cx);
           })
           .on_mouse_up("left", (e, cx) => {
             cx.stop_propagation();
@@ -451,7 +415,7 @@ export default class Devices extends View {
             if (!down || down.key !== key) return;
             const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh);
             if (!pt) return;
-            if (meta?.ctrlPort && this.sendControl(key, meta.ctrlPort, { type: "touch", action: "up", x: pt.x, y: pt.y }, cx)) return;
+            if (meta?.ctrlReady && this.sendControl(dirKey, { type: "touch", action: "up", x: pt.x, y: pt.y }, cx)) return;
             const g = classifyGesture(down, { localX: e.local_position.x, localY: e.local_position.y, deviceX: pt.x, deviceY: pt.y, at: Date.now() });
             if (!g) return;
             if (g.kind === "tap") this.sendInput(m.machine, tapCommand(m.serial, g.x, g.y), cx);
@@ -460,13 +424,13 @@ export default class Devices extends View {
           .on_scroll_wheel((e, cx) => {
             const now = Date.now();
             if (now - this.lastScrollAt < SCROLL_THROTTLE_MS) return;
-            if (meta?.ctrlPort) {
+            if (meta?.ctrlReady) {
               const dx = e.delta?.x ?? 0, dy = e.delta?.y ?? 0;
               const h = Math.max(-1, Math.min(1, dx / 40)), v = Math.max(-1, Math.min(1, dy / 40));
               if (h === 0 && v === 0) return;
               const pt = mapPointerToDevice(e.local_position, e.bounds, dw, dh) ?? { x: Math.round(dw / 2), y: Math.round(dh / 2) };
               this.lastScrollAt = now;
-              this.sendControl(key, meta.ctrlPort, { type: "scroll", x: pt.x, y: pt.y, h, v }, cx);
+              this.sendControl(dirKey, { type: "scroll", x: pt.x, y: pt.y, h, v }, cx);
               return;
             }
             const sw = scrollToSwipe(e, dw, dh);
@@ -490,7 +454,7 @@ export default class Devices extends View {
           .child(svg(RAIL_ICON(iconName)).size(20));
 
       const runKey = (k) => (cx) => {
-        if (meta?.ctrlPort && this.sendControl(key, meta.ctrlPort, { type: "key", keycode: ANDROID_KEYCODES[k] }, cx)) return;
+        if (meta?.ctrlReady && this.sendControl(dirKey, { type: "key", keycode: ANDROID_KEYCODES[k] }, cx)) return;
         runAct(k, keyCommand(m.serial, k))(cx);
       };
 

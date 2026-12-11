@@ -3,7 +3,7 @@
 // scrcpy-server (raw H.264 over adb forward) -> ffmpeg MJPEG pipe -> atomic frame files.
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,39 +51,46 @@ function getScrcpyVersion() {
   return ver;
 }
 
-function connectFirstByte(port, { deadlineMs = 3000, retryMs = 100 } = {}) {
+function connectDualSockets(port, { deadlineMs = 5000, retryMs = 100 } = {}) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const attempt = () => {
       if (Date.now() - start >= deadlineMs) {
         return reject(new Error(`Timed out waiting for H.264 stream on 127.0.0.1:${port}`));
       }
-      const sock = net.connect({ host: "127.0.0.1", port });
+      const videoSock = net.connect({ host: "127.0.0.1", port });
+      let ctrlSock = null;
       let settled = false;
       const retry = () => {
         if (settled) return;
         settled = true;
-        sock.destroy();
+        try { ctrlSock?.destroy(); } catch {}
+        try { videoSock.destroy(); } catch {}
         setTimeout(attempt, retryMs);
       };
-      sock.once("data", (firstChunk) => {
+      videoSock.once("connect", () => {
+        if (settled) return;
+        ctrlSock = net.connect({ host: "127.0.0.1", port });
+        ctrlSock.on("error", () => {});
+      });
+      videoSock.once("data", (firstChunk) => {
         if (settled) return;
         settled = true;
-        sock.pause();
-        sock.removeListener("error", retry);
-        sock.removeListener("close", retry);
-        sock.removeListener("end", retry);
-        resolve({ sock, firstChunk });
+        videoSock.pause();
+        videoSock.removeListener("error", retry);
+        videoSock.removeListener("close", retry);
+        videoSock.removeListener("end", retry);
+        resolve({ videoSock, ctrlSock, firstChunk });
       });
-      sock.once("error", retry);
-      sock.once("close", retry);
-      sock.once("end", retry);
+      videoSock.once("error", retry);
+      videoSock.once("close", retry);
+      videoSock.once("end", retry);
     };
     attempt();
   });
 }
 
-export function writeFrameAtomic(outDir, seq, jpeg, dims, ctrlPort = null) {
+export function writeFrameAtomic(outDir, seq, jpeg, dims, ctrlReady = false) {
   const file = frameName(seq);
   const tmpImg = join(outDir, `${file}.tmp`);
   const dstImg = join(outDir, file);
@@ -96,14 +103,14 @@ export function writeFrameAtomic(outDir, seq, jpeg, dims, ctrlPort = null) {
     frame: file,
     deviceWidth: dims.width,
     deviceHeight: dims.height,
-    ...(Number.isFinite(ctrlPort) ? { ctrlPort } : {}),
+    ...(ctrlReady ? { ctrlReady: true } : {}),
     at: Date.now(),
   }));
   renameSync(metaTmp, metaDst);
   return file;
 }
 
-export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 1, ctrlPort = null }) {
+export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 1, ctrlReady = false }) {
   try {
     const png = execFileSync("adb", ["-s", serial, "exec-out", "screencap", "-p"], {
       env,
@@ -128,7 +135,7 @@ export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 
       },
     );
     if (!jpeg || jpeg.length === 0) return false;
-    writeFrameAtomic(outDir, seq, jpeg, dims, ctrlPort);
+    writeFrameAtomic(outDir, seq, jpeg, dims, ctrlReady);
     return true;
   } catch {
     return false;
@@ -160,13 +167,15 @@ async function main() {
   let ffmpegChild = null;
   let sock = null;
   let ctrlSock = null;
-  let ctrlServer = null;
+  let ctrlWatcher = null;
+  let ctrlSweep = null;
   let cleaned = false;
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    try { ctrlServer?.close(); } catch {}
+    try { clearInterval(ctrlSweep); } catch {}
+    try { ctrlWatcher?.close(); } catch {}
     try { ctrlSock?.destroy(); } catch {}
     try { sock?.destroy(); } catch {}
     try { ffmpegChild?.kill("SIGTERM"); } catch {}
@@ -188,30 +197,8 @@ async function main() {
   process.on("SIGINT", () => exitClean(0));
   process.on("exit", cleanup);
 
-  ctrlServer = net.createServer((client) => {
-    let lineBuf = "";
-    client.on("data", (chunk) => {
-      lineBuf += chunk.toString("utf8");
-      for (;;) {
-        const nl = lineBuf.indexOf("\n");
-        if (nl < 0) break;
-        const line = lineBuf.slice(0, nl).trim();
-        lineBuf = lineBuf.slice(nl + 1);
-        if (!line || !ctrlSock || ctrlSock.destroyed) continue;
-        try {
-          const msg = JSON.parse(line);
-          for (const pkt of encodeControlMessage(msg, dims)) ctrlSock.write(pkt);
-        } catch {}
-      }
-    });
-    client.on("error", () => {});
-  });
-  const ctrlPort = await new Promise((resolve) => {
-    ctrlServer.listen(0, "127.0.0.1", () => resolve(ctrlServer.address().port));
-  });
-
   let seq = maxFrameSeq(readdirSync(opts.outDir));
-  if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlPort })) {
+  if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlReady: true })) {
     seq += 1;
   }
 
@@ -239,10 +226,45 @@ async function main() {
   );
   serverChild.on("exit", () => exitClean(0));
 
-  const conn = await connectFirstByte(opts.port);
-  sock = conn.sock;
-  ctrlSock = net.connect({ host: "127.0.0.1", port: opts.port });
-  ctrlSock.on("error", () => {});
+  const conn = await connectDualSockets(opts.port);
+  sock = conn.videoSock;
+  ctrlSock = conn.ctrlSock;
+
+  let videoDims = { ...dims };
+  const scaleMsg = (msg) => {
+    if (!msg || typeof msg !== "object" || (msg.type !== "touch" && msg.type !== "scroll")) return msg;
+    const x = msg.x !== undefined ? Math.round((msg.x * videoDims.width) / dims.width) : msg.x;
+    const y = msg.y !== undefined ? Math.round((msg.y * videoDims.height) / dims.height) : msg.y;
+    return { ...msg, x, y, width: videoDims.width, height: videoDims.height };
+  };
+
+  let drainingCtrl = false;
+  const drainControlFiles = () => {
+    if (drainingCtrl || !ctrlSock || ctrlSock.destroyed) return;
+    drainingCtrl = true;
+    try {
+      const files = readdirSync(opts.outDir).filter((f) => /^c-\d+\.json$/.test(f)).sort();
+      for (const f of files) {
+        const p = join(opts.outDir, f);
+        let raw = "";
+        try { raw = readFileSync(p, "utf8"); } catch { continue; }
+        try { unlinkSync(p); } catch {}
+        try {
+          const msg = scaleMsg(JSON.parse(raw));
+          for (const pkt of encodeControlMessage(msg, videoDims)) ctrlSock.write(pkt);
+        } catch {}
+      }
+    } catch {}
+    finally { drainingCtrl = false; }
+  };
+
+  try {
+    ctrlWatcher = watch(opts.outDir, (_ev, name) => {
+      if (!name || /^c-\d+\.json$/.test(String(name))) drainControlFiles();
+    });
+  } catch {}
+  ctrlSweep = setInterval(drainControlFiles, 100);
+  drainControlFiles();
 
   ffmpegChild = spawn(
     "ffmpeg",
@@ -259,7 +281,7 @@ async function main() {
 
   const push = createJpegSplitter((jpeg) => {
     seq += 1;
-    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, ctrlPort);
+    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
 
     try {
       for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
@@ -275,18 +297,23 @@ async function main() {
   ffmpegChild.stdin.on("error", () => {});
 
   // Strip the 12-byte scrcpy codec meta header (codec_id + width + height) before piping raw H.264 to ffmpeg.
+  const applyCodecHeader = (hdr) => {
+    const dv = new DataView(hdr.buffer, hdr.byteOffset, 12);
+    const vw = dv.getUint32(4, false), vh = dv.getUint32(8, false);
+    if (vw > 0 && vh > 0) videoDims = { width: vw, height: vh };
+    if (hdr.length > 12) ffmpegChild.stdin.write(hdr.subarray(12));
+  };
   let codecHeader = conn.firstChunk;
   if (codecHeader.length >= 12) {
-    if (codecHeader.length > 12) ffmpegChild.stdin.write(codecHeader.subarray(12));
+    applyCodecHeader(codecHeader);
     codecHeader = null;
   }
   sock.on("data", (chunk) => {
     if (codecHeader) {
       codecHeader = Buffer.concat([codecHeader, chunk]);
       if (codecHeader.length < 12) return;
-      const rest = codecHeader.subarray(12);
+      applyCodecHeader(codecHeader);
       codecHeader = null;
-      if (rest.length) ffmpegChild.stdin.write(rest);
       return;
     }
     ffmpegChild.stdin.write(chunk);

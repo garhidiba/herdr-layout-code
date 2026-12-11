@@ -4,11 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 
 register("./stub/loader.mjs", import.meta.url);
 const { world } = await import("./stub/herdr.mjs");
-const { sockets, resetNet } = await import("./stub/net.mjs");
 const { texts, byId, call, fakeCx } = await import("./stub/ui.mjs");
 const { default: Devices } = await import("../main.js");
 const { STATE, MIRRORS, FOCUS, KICK } = await import("../watch.js");
@@ -615,14 +614,17 @@ test("devices-list-sash resizes device list in stacked and wide 2-column layouts
   assert.equal(world.shared.get("vscode-device.list-size")?.w, initListW + 80);
 });
 
-test("real-time scrcpy control socket sends down/move/up/scroll/key without spawning adb", async () => {
-  resetNet();
+test("real-time scrcpy file control IPC sends down/move/up/scroll/key without spawning adb", async () => {
   const view = setup();
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
-  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  const framesDir = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}`;
+  const metaPath = `${framesDir}/meta.json`;
+  rmSync(framesDir, { recursive: true, force: true });
+  mkdirSync(framesDir, { recursive: true });
+
   await click(draw(view), `mirror-${key}`);
-  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, ctrlPort: 45678, at: 1000 }));
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, ctrlReady: true, at: 1000 }));
   await view.pollFrame(view.activeMirror(), fakeCx());
 
   world.execCalls = [];
@@ -641,10 +643,10 @@ test("real-time scrcpy control socket sends down/move/up/scroll/key without spaw
   call(tree, "stage-rail-home", "on_click")({}, cx);
   await cx.idle();
 
-  assert.equal(world.execCalls.length, 0, "no adb shell input processes spawned when ctrlPort is active");
-  assert.equal(sockets.length, 1);
-  assert.equal(sockets[0].port, 45678);
-  const msgs = sockets[0].written.map(line => JSON.parse(line));
+  assert.equal(world.execCalls.length, 0, "no adb shell input processes spawned when ctrlReady is true");
+  const files = readdirSync(framesDir).filter(f => /^c-\d+\.json$/.test(f)).sort();
+  assert.equal(files.length, 5);
+  const msgs = files.map(f => JSON.parse(readFileSync(`${framesDir}/${f}`, "utf8")));
   assert.deepEqual(msgs.map(m => [m.type, m.action ?? null]), [
     ["touch", "down"],
     ["touch", "move"],
@@ -653,7 +655,5 @@ test("real-time scrcpy control socket sends down/move/up/scroll/key without spaw
     ["key", null],
   ]);
   assert.equal(msgs[4].keycode, 3);
-
-  view.close();
-  assert.equal(sockets[0].closed, true);
+  rmSync(framesDir, { recursive: true, force: true });
 });
