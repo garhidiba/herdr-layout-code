@@ -43,7 +43,7 @@ A VS Code-style layout for [Herdr](https://herdr.dev): a file explorer, a termin
 
 ### Devices
 - Its own column (the phone button after Image Viewer) listing Android devices and emulators (adb) and booted iOS simulators, on this computer and on the machines Herdr reaches, with their state and model.
-- Mirror opens a device's screen in a scrcpy window (60 fps, mouse and keyboard), through an ssh tunnel when the device is on another machine; Stop ends it. An iOS simulator opens in the Simulator app.
+- Mirror streams the device screen directly inside the Devices column's Embedded Screen Stage (Android: `scrcpy-server` raw H.264 decoded by `ffmpeg` into rolling JPEG frames at 15 fps with tap, swipe, and scroll input; iOS: local `simctl` JPEG frames), through a pure `-L` ssh tunnel when the device is on another machine; **Pop out** optionally opens an external `scrcpy` or Simulator window, and **Stop** ends the stream.
 - Home, Back, Recents, Rotate, a screenshot shown in the Image Viewer, the log in a new tab, and deep links.
 - Opens by itself when an emulator, simulator or device appears on the active space's machine (Settings › Devices; once closed, the same devices don't open it again), and optionally starts the mirror too.
 - Agents can ask for it: `herdr-device open [serial]` / `herdr-device mirror <serial>` from any machine, `herdr-app do vscode-device.open` here, plus a rule for AGENTS.md and a Claude Code hook in `mods/vscode-device/agents/`.
@@ -96,7 +96,7 @@ If Rust is chosen but the binary is missing, out of date or broken, the layout u
 - Needs `sh`, `git`, `find` and `node` (on PATH). macOS tools are used where present: `pbcopy`/`pbpaste`, `open`, `trash` or `osascript`, `sips`, `qlmanage`.
 - Language servers start on first use and only when installed: `tsserver`, `rust-analyzer`, `clangd`, `sourcekit-lsp`, JSON/CSS/HTML servers, `yaml-language-server`, `taplo`, `basedpyright` or `pyright`, `bash-language-server`, `gopls`, `docker-langserver`, `marksman`. A missing one is offered once in the status bar and installs only when you click. Without a server, Go to Definition falls back to `git grep` / `grep`, and Format Document to `gofmt`, `rustfmt` or `prettier`.
 - Remote spaces run commands on that machine through `hc exec`.
-- Devices (optional): `adb` where the devices are, `scrcpy` (and `adb`) on this computer to mirror Android, Xcode's `xcrun simctl` for iOS simulators, `ssh` with keys to a machine whose devices you mirror. Without them the column says what's missing. Screenshots go to `~/.local/share/herdr-vscode/device-shots/` on the device's machine.
+- Devices (optional): `adb` where the devices are, `scrcpy` (`scrcpy-server`), `ffmpeg`, and `adb` on this computer to stream Android in-panel, Xcode's `xcrun simctl` for local iOS simulators, `ssh` with keys to a machine whose devices you mirror (`-L` forwarding only). Without them the column says what's missing. Screenshots go to `~/.local/share/herdr-vscode/device-shots/` on the device's machine.
 - `code` (Open in VS Code), `cargo` (only when you build the Rust core; on a first build, rustup's installer from `https://sh.rustup.rs`), `codex app-server` (Codex usage, read every 5 minutes; a limit reset is redeemed only when you click it and confirm).
 - Image and video previews are cached in `mods/vscode-viewer/.cache/` (kept under 1 GB).
 
