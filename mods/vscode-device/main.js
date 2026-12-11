@@ -20,6 +20,8 @@ import { keyCommand, rotateCommand, screenshotCommand, shotName, linkCommand, lo
   tapCommand, swipeCommand, REDUCE_MOTION } from "./actions.js";
 
 const ICON = "mods/vscode-device/device.svg", CHEVRON = { open: "mods/vscode-device/chevron-down.svg", closed: "mods/vscode-device/chevron.svg" };
+const RAIL_ICON = (name) => `mods/vscode-device/icons/${name}.svg`;
+const RAIL_W = 42; // 34px vertical icon rail + 8px gap beside stage-screen
 // vscode-viewer's image.js IMAGE_OPEN: { file, on, at } shows that picture in the Image Viewer column.
 const IMAGE_OPEN = "vscode-viewer.image-open";
 // The row's actions, open under it (px): the keys row, the link row, padding.
@@ -68,6 +70,7 @@ export default class Devices extends View {
     this.isTab = Boolean(p.tab);
     this.open = null;                  // device key whose row actions show
     this.stageKey = p.stageKey ?? null; // device key currently shown in the Embedded Screen Stage
+    this.zoomed = false;               // 1x <-> 1.5x stage zoom toggle
     this.width = null;
     this.height = null;
     this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
@@ -131,11 +134,12 @@ export default class Devices extends View {
 
   stageFit(meta = null) {
     const wide = this.isTab && (this.width ?? 0) >= 680;
-    const maxW = wide ? Math.max(220, (this.width ?? 900) - 260 - 32) : Math.max(180, (this.width ?? 360) - 24);
+    const maxW = wide ? Math.max(220, (this.width ?? 900) - 260 - 32 - RAIL_W) : Math.max(180, (this.width ?? 360) - 24 - RAIL_W);
     const maxH = wide
       ? Math.max(260, (this.height ?? 600) - 150)
       : (this.height ? Math.max(220, Math.min(480, Math.round((this.height - 150) * 0.65))) : 420);
-    return fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
+    const fit = fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
+    return this.zoomed ? { width: Math.round(fit.width * 1.5), height: Math.round(fit.height * 1.5) } : fit;
   }
 
   scheduleResize(key, machine, serial, maxSize, cx) {
@@ -348,21 +352,37 @@ export default class Devices extends View {
           .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
           .child("Starting screen…")));
 
-      const stageControls = v_flex().id("stage-controls").px(10).pb(8).gap(6)
-        .child(h_flex().gap(4).flex_wrap()
-          .when(android, el => el
-            .child(ghost("stage-home", "Home", runAct("home", keyCommand(m.serial, "home")), { busy: busy("home") }))
-            .child(ghost("stage-back", "Back", runAct("back", keyCommand(m.serial, "back")), { busy: busy("back") }))
-            .child(ghost("stage-recents", "Recents", runAct("recents", keyCommand(m.serial, "recents")), { busy: busy("recents") }))
-            .child(ghost("stage-rotate", "Rotate", runAct("rotate", rotateCommand(m.serial)), { busy: busy("rotate"), tip: "A quarter turn (turns auto-rotate off)" })))
-          .child(ghost("stage-shot", "Screenshot", (cx) => this.screenshot(key, dObj, m.machine, cx), { busy: busy("shot"), tip: "Save a PNG and show it in the Image Viewer" }))
-          .child(ghost("stage-log", android ? "Logcat" : "Log", () => this.log(dObj, m.machine),
-            { disabled: !space, tip: space ? "Follow its log in a new tab" : `Open a space on ${m.machine} first` })))
-        .child(h_flex().h(26).gap(6).items_center()
-          .child(div().id("stage-link-field").flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(5).bg(t.background).border_1().border_color(t.border)
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .child(Input.new(this.stageLink).h_full().w_full().text_size(12).text_color(t.foreground)))
-          .child(ghost("stage-link-open", "Open", (cx) => { const url = this.stageLink.value().trim(); if (url) runAct("link", linkCommand(dObj, url))(cx); }, { busy: busy("link") })));
+      const railBtn = (id, iconName, tip, onClick, { isBusy = false, active = false } = {}) =>
+        div().id(id).size(28).flex().flex_none().items_center().justify_center().rounded(6)
+          .text_color(active ? t.foreground : t.muted)
+          .when(active, el => el.bg(t.selected).border_1().border_color(t.accent))
+          .when(!isBusy, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => onClick(cx)))
+          .when(isBusy && !this.reduce, el => el.loop("opacity", { from: 0.45, to: 1, period: 900 }))
+          .tooltip(tip).accessibility_label(tip)
+          .child(svg(RAIL_ICON(iconName)).size(16));
+
+      const stageRail = v_flex().id("stage-rail").w(34).flex_none().py(4).gap(2).items_center().rounded(8).bg(t.background).border_1().border_color(t.border)
+        .when(android, el => el
+          .child(railBtn("stage-rail-power", "power", "Power", runAct("power", keyCommand(m.serial, "power")), { isBusy: busy("power") }))
+          .child(railBtn("stage-rail-vol-up", "vol-up", "Volume Up", runAct("vol-up", keyCommand(m.serial, "vol-up")), { isBusy: busy("vol-up") }))
+          .child(railBtn("stage-rail-vol-down", "vol-down", "Volume Down", runAct("vol-down", keyCommand(m.serial, "vol-down")), { isBusy: busy("vol-down") })))
+        .child(railBtn("stage-rail-shot", "camera", "Screenshot", (cx) => this.screenshot(key, dObj, m.machine, cx), { isBusy: busy("shot") }))
+        .child(railBtn("stage-rail-zoom", this.zoomed ? "zoom-out" : "zoom-in", this.zoomed ? "Reset zoom (1x)" : "Zoom in (1.5x)",
+          (cx) => { this.zoomed = !this.zoomed; cx.notify(); }, { active: this.zoomed }))
+        .when(android, el => el
+          .child(railBtn("stage-rail-rotate-left", "rotate-left", "Rotate Left", runAct("rotate-left", rotateCommand(m.serial, "left")), { isBusy: busy("rotate-left") }))
+          .child(railBtn("stage-rail-rotate-right", "rotate-right", "Rotate Right", runAct("rotate-right", rotateCommand(m.serial, "right")), { isBusy: busy("rotate-right") }))
+          .child(railBtn("stage-rail-back", "nav-back", "Back", runAct("back", keyCommand(m.serial, "back")), { isBusy: busy("back") }))
+          .child(railBtn("stage-rail-home", "nav-home", "Home", runAct("home", keyCommand(m.serial, "home")), { isBusy: busy("home") }))
+          .child(railBtn("stage-rail-recents", "nav-recents", "Recents", runAct("recents", keyCommand(m.serial, "recents")), { isBusy: busy("recents") })));
+
+      const stageControls = h_flex().id("stage-controls").px(10).pb(8).h(34).gap(6).items_center()
+        .child(ghost("stage-log", android ? "Logcat" : "Log", () => this.log(dObj, m.machine),
+          { disabled: !space, tip: space ? "Follow its log in a new tab" : `Open a space on ${m.machine} first` }))
+        .child(div().id("stage-link-field").flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(5).bg(t.background).border_1().border_color(t.border)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.stageLink).h_full().w_full().text_size(12).text_color(t.foreground)))
+        .child(ghost("stage-link-open", "Open", (cx) => { const url = this.stageLink.value().trim(); if (url) runAct("link", linkCommand(dObj, url))(cx); }, { busy: busy("link") }));
 
       return v_flex().id("device-stage").bg(t.raised).border_color(t.border)
         .when(wide, el => el.flex_1().min_w(0).h_full().min_h(0).border_r(1))
@@ -378,9 +398,10 @@ export default class Devices extends View {
             cx.notify();
           }, { tip: "Stop mirroring" })))
         .when(Boolean(tabs), el => el.child(tabs))
-        .child(h_flex().px(10).pb(8).justify_center()
-          .when(wide, el => el.flex_1().min_h(0).items_center())
-          .child(screenBox))
+        .child(h_flex().px(10).pb(8).gap(8).justify_center().items_center()
+          .when(wide, el => el.flex_1().min_h(0))
+          .child(screenBox)
+          .child(stageRail))
         .child(stageControls);
     };
 

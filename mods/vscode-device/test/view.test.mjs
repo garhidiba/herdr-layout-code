@@ -190,11 +190,13 @@ test("Embedded Screen Stage renders polled JPEG frames, handles tap/swipe/scroll
   await scrollCx.idle();
   assert.match(world.execs.at(-1)[1][1], /input swipe/);
 
-  // Compact control bar has Home, Back, Recents, Rotate, Screenshot, Logcat, Open
+  // Bottom stage controls keep a single row: Logcat + Deep link + Open (no duplicate text buttons)
   const ctrlTexts = texts(byId(tree, "stage-controls"));
-  for (const label of ["Home", "Back", "Recents", "Rotate", "Screenshot", "Logcat", "Open"]) {
-    assert.ok(ctrlTexts.includes(label), `stage controls include ${label}`);
+  assert.ok(ctrlTexts.includes("Logcat") && ctrlTexts.includes("Open"));
+  for (const dup of ["Home", "Back", "Recents", "Rotate", "Screenshot"]) {
+    assert.ok(!ctrlTexts.includes(dup), `stage controls omit duplicate ${dup}`);
   }
+  assert.ok(byId(tree, "stage-rail"), "vertical emulator icon rail renders beside stage-screen");
 
   // Pop out launches external scrcpy via hc
   await click(tree, "stage-popout");
@@ -413,4 +415,61 @@ test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize
   assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1920);
   assert.ok(world.shared.get(KICK) >= kickBefore && world.shared.get(KICK) > 0);
   assert.equal(view.frames.get(key)?.frame, "f-000001.jpg", "previous frame preserved during resolution switch");
+});
+
+test("vertical emulator icon rail: 10 Android actions, iOS filter (Screenshot & Zoom only), and 1.5x Zoom toggle", async () => {
+  const view = setup();
+  const emuKey = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  await click(draw(view), `mirror-${emuKey}`);
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+
+  let tree = draw(view);
+  const rail = byId(tree, "stage-rail");
+  assert.ok(rail);
+  assert.equal(call(tree, "stage-rail", "w"), 34);
+  const androidIds = [
+    "stage-rail-power", "stage-rail-vol-up", "stage-rail-vol-down",
+    "stage-rail-shot", "stage-rail-zoom",
+    "stage-rail-rotate-left", "stage-rail-rotate-right",
+    "stage-rail-back", "stage-rail-home", "stage-rail-recents",
+  ];
+  for (const id of androidIds) {
+    assert.ok(byId(rail, id), `Android rail has ${id}`);
+    assert.ok(call(tree, id, "tooltip"), `${id} has tooltip`);
+  }
+
+  // Power, Vol Up, Rotate Left run expected adb commands
+  await click(tree, "stage-rail-power");
+  assert.deepEqual(world.execs.at(-1)[1].slice(-2), ["emulator-5554", "KEYCODE_POWER"]);
+  await click(draw(view), "stage-rail-vol-up");
+  assert.deepEqual(world.execs.at(-1)[1].slice(-2), ["emulator-5554", "KEYCODE_VOLUME_UP"]);
+  await click(draw(view), "stage-rail-rotate-left");
+  assert.deepEqual(world.execs.at(-1)[1].slice(-2), ["emulator-5554", "3"]);
+
+  // Zoom toggles 1x <-> 1.5x stage dimensions
+  const baseW = call(tree, "stage-screen", "w");
+  const baseH = call(tree, "stage-screen", "h");
+  await click(tree, "stage-rail-zoom");
+  tree = draw(view);
+  assert.equal(call(tree, "stage-screen", "w"), Math.round(baseW * 1.5));
+  assert.equal(call(tree, "stage-screen", "h"), Math.round(baseH * 1.5));
+  await click(tree, "stage-rail-zoom");
+  tree = draw(view);
+  assert.equal(call(tree, "stage-screen", "w"), baseW);
+  assert.equal(call(tree, "stage-screen", "h"), baseH);
+
+  // iOS simulator rail only renders Screenshot and Zoom
+  const iosView = setup();
+  const simKey = deviceKey(null, "SIM-1");
+  await click(draw(iosView), `mirror-${simKey}`);
+  const iosTree = draw(iosView);
+  const iosRail = byId(iosTree, "stage-rail");
+  assert.ok(byId(iosRail, "stage-rail-shot"));
+  assert.ok(byId(iosRail, "stage-rail-zoom"));
+  for (const id of ["stage-rail-power", "stage-rail-vol-up", "stage-rail-vol-down", "stage-rail-rotate-left", "stage-rail-rotate-right", "stage-rail-back", "stage-rail-home", "stage-rail-recents"]) {
+    assert.equal(byId(iosRail, id), null, `iOS rail omits ${id}`);
+  }
 });

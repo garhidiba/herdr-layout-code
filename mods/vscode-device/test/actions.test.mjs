@@ -25,18 +25,29 @@ function box() {
 }
 const android = { platform: "android", serial: "192.168.0.10:5555" }, ios = { platform: "ios", serial: "A1B2C3D4-0000-1111-2222-333344445555" };
 
-test("Home / Back / Recents send their key events to that device", () => {
+test("Home / Back / Recents / Power / Volume send their key events to that device", () => {
   const b = box();
-  for (const k of ["home", "back", "recents"]) assert.equal(b.run(keyCommand(android.serial, k)).status, 0);
-  assert.deepEqual(b.calls(), ["KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_APP_SWITCH"].map(code => ["-s", "192.168.0.10:5555", "shell", "input", "keyevent", code]));
+  for (const k of ["home", "back", "recents", "power", "vol-up", "vol-down"]) assert.equal(b.run(keyCommand(android.serial, k)).status, 0);
+  assert.deepEqual(
+    b.calls(),
+    ["KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_APP_SWITCH", "KEYCODE_POWER", "KEYCODE_VOLUME_UP", "KEYCODE_VOLUME_DOWN"]
+      .map(code => ["-s", "192.168.0.10:5555", "shell", "input", "keyevent", code]),
+  );
 });
 
-test("Rotate turns auto-rotate off and goes a quarter turn on from the current rotation", () => {
+test("Rotate turns auto-rotate off and rotates clockwise (right) or counter-clockwise (left)", () => {
   const b = box();
   assert.equal(b.run(rotateCommand("emulator-5554")).status, 0);
-  assert.deepEqual(b.calls().slice(1), [
+  assert.equal(b.run(rotateCommand("emulator-5554", "right")).status, 0);
+  assert.equal(b.run(rotateCommand("emulator-5554", "left")).status, 0);
+  const puts = b.calls().filter(c => c.includes("put"));
+  assert.deepEqual(puts, [
     ["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
     ["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "2"],
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "2"],
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "0"],
   ]);
 });
 

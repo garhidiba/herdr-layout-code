@@ -5,14 +5,22 @@ import { TOOLS_PATH } from "./devices.js";
 
 const sh = (script, ...args) => ["sh", ["-c", `${TOOLS_PATH}\n${script}`, "herdr-vscode", ...args]];
 
-// Android keys (KeyEvent codes) the row's buttons send.
-export const KEYS = { home: "KEYCODE_HOME", back: "KEYCODE_BACK", recents: "KEYCODE_APP_SWITCH" };
+// Android keys (KeyEvent codes) the stage rail and row buttons send.
+export const KEYS = {
+  home: "KEYCODE_HOME",
+  back: "KEYCODE_BACK",
+  recents: "KEYCODE_APP_SWITCH",
+  power: "KEYCODE_POWER",
+  "vol-up": "KEYCODE_VOLUME_UP",
+  "vol-down": "KEYCODE_VOLUME_DOWN",
+};
+export const KEYCODES = KEYS;
 export const keyCommand = (serial, key) => sh('exec adb -s "$1" shell input keyevent "$2"', serial, KEYS[key]);
 
-// A quarter turn clockwise: auto-rotate off, then the next fixed rotation (0-3).
-export const rotateCommand = (serial) => sh(`r=$(adb -s "$1" shell settings get system user_rotation 2>/dev/null | tr -cd 0-9)
+// A quarter turn clockwise ("right", +1) or counter-clockwise ("left", +3): auto-rotate off, then the next rotation (0-3).
+export const rotateCommand = (serial, dir = "right") => sh(`r=$(adb -s "$1" shell settings get system user_rotation 2>/dev/null | tr -cd 0-9)
 adb -s "$1" shell settings put system accelerometer_rotation 0 &&
-exec adb -s "$1" shell settings put system user_rotation $(( (\${r:-0} + 1) % 4 ))`, serial);
+exec adb -s "$1" shell settings put system user_rotation $(( (\${r:-0} + $2) % 4 ))`, serial, dir === "left" ? "3" : "1");
 
 // Screenshots go to ~/.local/share/herdr-vscode/device-shots/ on the device's machine; the script prints the file's
 // path once it holds a picture. `stamp`: the file's name without .png (shotName).
