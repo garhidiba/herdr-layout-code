@@ -44,7 +44,43 @@ export function logArgv(device) {
 // The iOS Simulator app showing this simulator (this computer only).
 export const simulatorCommand = (udid) => ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid]];
 
+// Android touch input: tap and swipe, coordinates passed as positional args.
+export const tapCommand = (serial, x, y) => sh('exec adb -s "$1" shell input tap "$2" "$3"', serial, String(Math.round(x)), String(Math.round(y)));
+export const swipeCommand = (serial, x1, y1, x2, y2, durationMs = 150) => sh(
+  'exec adb -s "$1" shell input swipe "$2" "$3" "$4" "$5" "$6"',
+  serial,
+  String(Math.round(x1)),
+  String(Math.round(y1)),
+  String(Math.round(x2)),
+  String(Math.round(y2)),
+  String(Math.round(durationMs)),
+);
+
 // Whether this computer has scrcpy, through the same PATH as the mirrors'.
 export const SCRCPY_CHECK = sh("command -v scrcpy >/dev/null 2>&1");
+
+// Local streaming dependencies: ffmpeg, scrcpy CLI, and scrcpy-server jar.
+export const DEPS_CHECK = sh(`if command -v ffmpeg >/dev/null 2>&1; then echo ffmpeg=1; else echo ffmpeg=0; fi
+if command -v scrcpy >/dev/null 2>&1; then echo scrcpy=1; else echo scrcpy=0; fi
+s=""
+for p in "\${SCRCPY_SERVER_PATH:-}" /opt/homebrew/share/scrcpy/scrcpy-server /usr/local/share/scrcpy/scrcpy-server; do
+  [ -n "$p" ] && [ -f "$p" ] && s="$p" && break
+done
+if [ -z "$s" ] && command -v scrcpy >/dev/null 2>&1; then
+  b=$(command -v scrcpy)
+  c="$(dirname "$b")/../share/scrcpy/scrcpy-server"
+  [ -f "$c" ] && s="$c"
+fi
+if [ -n "$s" ]; then echo server=1; else echo server=0; fi`);
+
+export function parseDepsCheck(stdout) {
+  const text = String(stdout ?? "");
+  const flag = (k) => {
+    const m = new RegExp(`^${k}=([01])\\s*$`, "m").exec(text);
+    return m ? m[1] === "1" : null;
+  };
+  return { ffmpeg: flag("ffmpeg"), scrcpy: flag("scrcpy"), scrcpyServer: flag("server") };
+}
+
 // macOS's Reduce Motion (System Settings › Accessibility › Display): "1" when on.
 export const REDUCE_MOTION = ["defaults", ["read", "com.apple.universalaccess", "reduceMotion"]];

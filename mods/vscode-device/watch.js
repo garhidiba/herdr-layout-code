@@ -6,7 +6,7 @@
 import { SCAN, parseScan, arrivals, isReady, deviceKey, deviceName, deviceKind } from "./devices.js";
 import { parseRequest, parseCommand } from "./requests.js";
 import { planMirrors, mirrorName, hcRunArgs, mirrorReach, PREFIX } from "./remote.js";
-import { SCRCPY_CHECK } from "./actions.js";
+import { DEPS_CHECK, parseDepsCheck } from "./actions.js";
 
 export const COLUMN = "device-panel";
 // { at, active, machines: [{ name, kind, state, adb, devices, error, at }], scrcpy }: what the column lists.
@@ -45,7 +45,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // command(text, active), hidden(), close() }; `active` is the shown space's machine (null: this computer), `shown`
 // whether the column shows.
 export function createWatcher(io) {
-  let passes = 0, busy = false, scrcpy = null, before = new Set(), wasShown = null, adopted = false;
+  let passes = 0, busy = false, deps = null, before = new Set(), wasShown = null, adopted = false;
   const scans = {}, seen = {}; // per machine ("" for this computer): the last scan; the ready device keys it had
   const json = async (args) => { try { const r = await io.hc(args); return r.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } };
 
@@ -68,7 +68,14 @@ export function createWatcher(io) {
   const wantMirror = (machine, device) => {
     const list = io.shared(MIRRORS) ?? [];
     if (list.some(w => w.machine === machine && w.serial === device.serial)) return;
-    io.setShared(MIRRORS, [...list, { machine, serial: device.serial, title: `${deviceName(device)} (${machine ?? "this computer"})`, started: 0, tries: 0 }]);
+    io.setShared(MIRRORS, [...list, {
+      machine,
+      serial: device.serial,
+      platform: device.platform ?? "android",
+      title: `${deviceName(device)} (${machine ?? "this computer"})`,
+      started: 0,
+      tries: 0,
+    }]);
   };
 
   // A request (herdr-device, nextCommand) for a device on `machine` (null: find it, the active machine first).
@@ -78,7 +85,7 @@ export function createWatcher(io) {
     if (req.action === "open") return show(hit?.device ? deviceKey(hit.machine, req.serial) : null);
     if (!hit?.device) return io.notify({ title: "Devices", body: `No device ${req.serial} to mirror`, level: "warning" });
     show(deviceKey(hit.machine, req.serial));
-    if (hit.device.platform === "android") wantMirror(hit.machine, hit.device);
+    if (hit.device.platform === "android" || (hit.device.platform === "ios" && !hit.machine)) wantMirror(hit.machine, hit.device);
   }
 
   async function mirrors(rows, now) {
@@ -88,11 +95,11 @@ export function createWatcher(io) {
     let wanted = io.shared(MIRRORS) ?? [];
     // After a restart or a reload: mirrors still running are taken over; ones that ended meanwhile are forgotten.
     if (!adopted) { adopted = true; wanted = wanted.filter(w => !w.started || running.has(mirrorName(w.machine, w.serial))); }
-    const plan = planMirrors({ wanted, scans, machines: rows, running, before, now, scrcpy });
+    const plan = planMirrors({ wanted, scans, machines: rows, running, before, now, deps, appHome: io.appHome?.() ?? "" });
     before = running;
     if (!same(plan.wanted, wanted)) io.setShared(MIRRORS, plan.wanted);
     for (const d of plan.dropped) {
-      if (d.why === "failed") io.notify({ title: `Mirror of ${d.title} failed`, body: d.machine ? `The ssh tunnel to ${d.machine} or scrcpy didn't start. In a terminal: scrcpy -s ${d.serial}` : `scrcpy didn't start. In a terminal: scrcpy -s ${d.serial}`, level: "warning" });
+      if (d.why === "failed") io.notify({ title: `Mirror of ${d.title} failed`, body: d.machine ? `The ssh tunnel to ${d.machine} or embedded stream didn't start.` : `The embedded stream for ${d.serial} didn't start.`, level: "warning" });
       if (d.why === "unreachable") io.notify({ title: `No mirror of ${d.title}`, body: d.note, level: "info" });
     }
     await Promise.all([
@@ -106,7 +113,9 @@ export function createWatcher(io) {
     busy = true;
     try {
       const now = Date.now();
-      if (scrcpy === null) scrcpy = await io.exec(...SCRCPY_CHECK).then(r => r.code === 0, () => null);
+      if (deps === null) {
+        deps = await io.exec(...DEPS_CHECK).then(r => (r.code === 0 ? parseDepsCheck(r.stdout) : null), () => null);
+      }
       const rows = (await json(["machine", "ls", "--json"]))?.machines ?? [];
       const machines = machineList(rows);
       const all = passes++ % (shown ? OTHERS_SHOWN : OTHERS) === 0;
@@ -137,12 +146,12 @@ export function createWatcher(io) {
           if (!shown) show(opening[0]); else io.setShared(FOCUS, { key: opening[0], at: now });
           io.notify({ title: `${deviceName(d)} is ready`, body: `${deviceKind(d)}${active ? ` on ${active}` : ""}`, level: "info", timeout: 4000 });
         }
-        if (settings.autoMirror) for (const d of devices) if (d?.platform === "android" && mirrorReach(active, rows.find(r => r.name === active), scrcpy).ok) wantMirror(active, d);
+        if (settings.autoMirror) for (const d of devices) if (d && mirrorReach(active, rows.find(r => r.name === active), deps, d.platform).ok) wantMirror(active, d);
       }
 
       await mirrors(rows, now);
 
-      const state = { active, scrcpy, machines: machines.map(m => {
+      const state = { active, scrcpy: deps?.scrcpy ?? null, deps, machines: machines.map(m => {
         const s = scans[m.name ?? ""];
         return { ...m, adb: s?.adb ?? null, devices: s?.devices ?? [], error: s?.error ?? null, at: s?.at ?? null };
       }) };

@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keyCommand, rotateCommand, screenshotCommand, linkCommand, logArgv, shotName, simulatorCommand, SHOTS } from "../actions.js";
+import { keyCommand, rotateCommand, screenshotCommand, linkCommand, logArgv, shotName, simulatorCommand, tapCommand, swipeCommand, DEPS_CHECK, parseDepsCheck, SHOTS } from "../actions.js";
 
 // adb records each call (one line per argument, calls separated by "--"); `shell settings get` answers 1; `exec-out
 // screencap` writes PNG bytes, or nothing when SCREENCAP_FAIL is set. xcrun likewise.
@@ -78,4 +78,20 @@ test("the log tab's argv and the Simulator app", () => {
   assert.deepEqual(b.calls()[0], ["-s", "192.168.0.10:5555", "logcat", "-v", "color"]);
   assert.deepEqual(logArgv(ios).slice(-1), [ios.serial]);
   assert.deepEqual(simulatorCommand(ios.serial), ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", ios.serial]]);
+});
+
+test("tapCommand and swipeCommand send integer coordinates via adb input without shell injection", () => {
+  const b = box();
+  assert.equal(b.run(tapCommand(android.serial, 540.4, 1200.6)).status, 0);
+  assert.equal(b.run(swipeCommand(android.serial, 100, 1500, 100, 500, 180)).status, 0);
+  assert.deepEqual(b.calls(), [
+    ["-s", "192.168.0.10:5555", "shell", "input", "tap", "540", "1201"],
+    ["-s", "192.168.0.10:5555", "shell", "input", "swipe", "100", "1500", "100", "500", "180"],
+  ]);
+});
+
+test("parseDepsCheck reads ffmpeg, scrcpy, and scrcpy-server availability", () => {
+  assert.deepEqual(parseDepsCheck("ffmpeg=1\nscrcpy=1\nserver=1\n"), { ffmpeg: true, scrcpy: true, scrcpyServer: true });
+  assert.deepEqual(parseDepsCheck("ffmpeg=0\nscrcpy=1\nserver=0\n"), { ffmpeg: false, scrcpy: true, scrcpyServer: false });
+  assert.equal(DEPS_CHECK[0], "sh");
 });

@@ -13,6 +13,7 @@ function world({ machines = [], settings = "{}" } = {}) {
   const w = { devices: { "": [] }, requests: {}, live: new Set(), calls: [], notes: [], shared: new Map(), runs: [], settings };
   const io = {
     exec: async (cmd, args, opt) => {
+      if (args?.[1]?.includes("command -v ffmpeg")) return { code: 0, stdout: "ffmpeg=1\nscrcpy=1\nserver=1\n", stderr: "" };
       if (args?.[1]?.includes("command -v scrcpy")) return { code: 0, stdout: "", stderr: "" };
       const k = opt?.on ?? "";
       if (w.down === k) throw new Error("unreachable");
@@ -32,6 +33,7 @@ function world({ machines = [], settings = "{}" } = {}) {
     notify: (n) => w.notes.push(n),
     shared: (k) => w.shared.get(k),
     setShared: (k, v) => w.shared.set(k, v),
+    appHome: () => "/tmp/herdr-home",
     readSettings: async () => w.settings,
   };
   return { w, io, watcher: createWatcher(io) };
@@ -151,4 +153,10 @@ test("after a restart, a mirror still running is taken over and one that ended i
   assert.deepEqual(w.shared.get(MIRRORS).map(m => m.serial), ["emulator-5554"]);
   assert.deepEqual(w.notes, []);
   assert.ok(w.live.has(mirrorName(null, "emulator-5554")));
+});
+
+test("state publishes ffmpeg and scrcpy-server dependency status from DEPS_CHECK", async () => {
+  const { w, watcher } = world();
+  await watcher.pass(null, false);
+  assert.deepEqual(w.shared.get(STATE).deps, { ffmpeg: true, scrcpy: true, scrcpyServer: true });
 });
