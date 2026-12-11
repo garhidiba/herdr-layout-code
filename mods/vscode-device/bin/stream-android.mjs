@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createJpegSplitter, frameName, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
 
 function parseArgs(argv) {
@@ -81,6 +82,57 @@ function connectFirstByte(port, { deadlineMs = 3000, retryMs = 100 } = {}) {
   });
 }
 
+export function writeFrameAtomic(outDir, seq, jpeg, dims) {
+  const file = frameName(seq);
+  const tmpImg = join(outDir, `${file}.tmp`);
+  const dstImg = join(outDir, file);
+  writeFileSync(tmpImg, jpeg);
+  renameSync(tmpImg, dstImg);
+
+  const metaTmp = join(outDir, "meta.json.tmp");
+  const metaDst = join(outDir, "meta.json");
+  writeFileSync(metaTmp, JSON.stringify({
+    frame: file,
+    deviceWidth: dims.width,
+    deviceHeight: dims.height,
+    at: Date.now(),
+  }));
+  renameSync(metaTmp, metaDst);
+  return file;
+}
+
+export function captureInitialFrame({ serial, outDir, maxSize, dims, env }) {
+  try {
+    const png = execFileSync("adb", ["-s", serial, "exec-out", "screencap", "-p"], {
+      env,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 5000,
+    });
+    if (!png || png.length === 0) return false;
+    const jpeg = execFileSync(
+      "ffmpeg",
+      [
+        "-nostdin", "-loglevel", "error",
+        "-f", "image2pipe", "-vcodec", "png", "-i", "pipe:0",
+        "-vf", `scale='min(${maxSize},iw)':'min(${maxSize},ih)':force_original_aspect_ratio=decrease`,
+        "-pix_fmt", "yuvj420p", "-strict", "unofficial",
+        "-q:v", "4", "-f", "mjpeg", "pipe:1",
+      ],
+      {
+        env,
+        input: png,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 5000,
+      },
+    );
+    if (!jpeg || jpeg.length === 0) return false;
+    writeFrameAtomic(outDir, 1, jpeg, dims);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const env = opts.adbSocket ? { ...process.env, ADB_SERVER_SOCKET: opts.adbSocket } : process.env;
@@ -101,6 +153,8 @@ async function main() {
     const parsed = parseWmSize(adb(["shell", "wm", "size"]));
     if (parsed) dims = parsed;
   } catch {}
+
+  let seq = captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env }) ? 1 : 0;
 
   let serverChild = null;
   let ffmpegChild = null;
@@ -169,24 +223,9 @@ async function main() {
     { env, stdio: ["pipe", "pipe", "pipe"] },
   );
 
-  let seq = 0;
   const push = createJpegSplitter((jpeg) => {
     seq += 1;
-    const file = frameName(seq);
-    const tmpImg = join(opts.outDir, `${file}.tmp`);
-    const dstImg = join(opts.outDir, file);
-    writeFileSync(tmpImg, jpeg);
-    renameSync(tmpImg, dstImg);
-
-    const metaTmp = join(opts.outDir, "meta.json.tmp");
-    const metaDst = join(opts.outDir, "meta.json");
-    writeFileSync(metaTmp, JSON.stringify({
-      frame: file,
-      deviceWidth: dims.width,
-      deviceHeight: dims.height,
-      at: Date.now(),
-    }));
-    renameSync(metaTmp, metaDst);
+    writeFrameAtomic(opts.outDir, seq, jpeg, dims);
 
     try {
       for (const old of pruneOldFrames(readdirSync(opts.outDir), 6)) {
@@ -206,7 +245,9 @@ async function main() {
   sock.resume();
 }
 
-main().catch((err) => {
-  process.stderr.write(`${err?.message ?? err}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    process.stderr.write(`${err?.message ?? err}\n`);
+    process.exit(1);
+  });
+}

@@ -2,6 +2,9 @@
 // version parsing, and rolling frame retention.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createJpegSplitter,
   parseJpegSize,
@@ -11,6 +14,7 @@ import {
   frameDirKey,
   pruneOldFrames,
 } from "../frames.js";
+import { captureInitialFrame } from "../bin/stream-android.mjs";
 
 const makeJpeg = (payload = [0x01, 0x02, 0x03]) => Uint8Array.from([0xff, 0xd8, ...payload, 0xff, 0xd9]);
 
@@ -84,4 +88,57 @@ test("frameName, frameDirKey, and pruneOldFrames keep the newest N frames", () =
   const files = ["f-000005.jpg", "f-000001.jpg", "meta.json", "f-000003.jpg", "f-000004.jpg", "f-000002.jpg"];
   assert.deepEqual(pruneOldFrames(files, 3), ["f-000001.jpg", "f-000002.jpg"]);
   assert.deepEqual(pruneOldFrames(["f-000001.jpg", "f-000002.jpg"], 3), []);
+});
+
+test("captureInitialFrame converts adb screencap via ffmpeg into atomic f-000001.jpg + meta.json and ignores failures", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vsd-init-"));
+  const bin = join(dir, "bin");
+  const outDir = join(dir, "frames");
+  mkdirSync(bin);
+  mkdirSync(outDir);
+
+  writeFileSync(join(bin, "adb"), `#!/bin/sh
+printf '%s\\n' "$@" > "$DIR/adb-args"
+[ -n "$FAIL_ADB" ] && exit 1
+printf 'FAKEPNG'
+`);
+  chmodSync(join(bin, "adb"), 0o755);
+
+  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh
+printf '%s\\n' "$@" > "$DIR/ffmpeg-args"
+cat > "$DIR/ffmpeg-in"
+[ -n "$FAIL_FFMPEG" ] && exit 1
+printf '\\377\\330FAKEJPG\\377\\331'
+`);
+  chmodSync(join(bin, "ffmpeg"), 0o755);
+
+  const env = { PATH: `${bin}:/usr/bin:/bin`, DIR: dir };
+  const ok = captureInitialFrame({
+    serial: "emulator-5554",
+    outDir,
+    maxSize: 1080,
+    dims: { width: 1080, height: 2400 },
+    env,
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(readFileSync(join(dir, "adb-args"), "utf8").trim().split("\n"), ["-s", "emulator-5554", "exec-out", "screencap", "-p"]);
+  assert.equal(readFileSync(join(dir, "ffmpeg-in"), "utf8"), "FAKEPNG");
+  const ffArgs = readFileSync(join(dir, "ffmpeg-args"), "utf8").trim().split("\n");
+  assert.ok(ffArgs.includes("image2pipe") && ffArgs.includes("png") && ffArgs.includes("mjpeg") && ffArgs.includes("yuvj420p"));
+  assert.ok(ffArgs.some(a => a.includes("scale='min(1080,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease")));
+  assert.equal(existsSync(join(outDir, "f-000001.jpg")), true);
+  assert.equal(existsSync(join(outDir, "f-000001.jpg.tmp")), false);
+  const meta = JSON.parse(readFileSync(join(outDir, "meta.json"), "utf8"));
+  assert.equal(meta.frame, "f-000001.jpg");
+  assert.equal(meta.deviceWidth, 1080);
+  assert.equal(meta.deviceHeight, 2400);
+
+  // Failure returns false without throwing
+  assert.equal(captureInitialFrame({
+    serial: "emulator-5554",
+    outDir: join(dir, "frames-fail"),
+    maxSize: 1080,
+    dims: { width: 1080, height: 2400 },
+    env: { ...env, FAIL_ADB: "1" },
+  }), false);
 });
