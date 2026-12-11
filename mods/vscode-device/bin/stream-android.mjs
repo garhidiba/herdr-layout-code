@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, u
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createJpegSplitter, frameName, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
+import { createJpegSplitter, frameName, maxFrameSeq, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
 
 function parseArgs(argv) {
   const out = { maxSize: 1080, maxFps: 15, port: 27183 };
@@ -101,7 +101,7 @@ export function writeFrameAtomic(outDir, seq, jpeg, dims) {
   return file;
 }
 
-export function captureInitialFrame({ serial, outDir, maxSize, dims, env }) {
+export function captureInitialFrame({ serial, outDir, maxSize, dims, env, seq = 1 }) {
   try {
     const png = execFileSync("adb", ["-s", serial, "exec-out", "screencap", "-p"], {
       env,
@@ -126,7 +126,7 @@ export function captureInitialFrame({ serial, outDir, maxSize, dims, env }) {
       },
     );
     if (!jpeg || jpeg.length === 0) return false;
-    writeFrameAtomic(outDir, 1, jpeg, dims);
+    writeFrameAtomic(outDir, seq, jpeg, dims);
     return true;
   } catch {
     return false;
@@ -154,7 +154,10 @@ async function main() {
     if (parsed) dims = parsed;
   } catch {}
 
-  let seq = captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env }) ? 1 : 0;
+  let seq = maxFrameSeq(readdirSync(opts.outDir));
+  if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1 })) {
+    seq += 1;
+  }
 
   let serverChild = null;
   let ffmpegChild = null;
@@ -225,10 +228,10 @@ async function main() {
 
   const push = createJpegSplitter((jpeg) => {
     seq += 1;
-    writeFrameAtomic(opts.outDir, seq, jpeg, dims);
+    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims);
 
     try {
-      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6)) {
+      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
         try { unlinkSync(join(opts.outDir, old)); } catch {}
       }
     } catch {}

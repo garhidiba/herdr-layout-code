@@ -114,9 +114,22 @@ export function parseScrcpyVersion(stdout) {
   return m ? m[1] : null;
 }
 
-// Returns the older `f-*.jpg` filenames to delete so at most `keep` newest frames remain.
-export function pruneOldFrames(files, keep = 3) {
+// Returns the highest numeric sequence N from `f-NNNNNN.jpg` filenames, or 0 if none.
+export function maxFrameSeq(files) {
+  let max = 0;
+  for (const f of files ?? []) {
+    const m = /^f-(\d+)\.jpg$/.exec(f);
+    if (m) {
+      const n = Number(m[1]);
+      if (n > max) max = n;
+    }
+  }
+  return max;
+}
+
+// Returns the older `f-*.jpg` filenames to delete so at most `keep` newest frames remain, never deleting `protect`.
+export function pruneOldFrames(files, keep = 3, protect = null) {
   const frames = (files ?? []).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
   if (frames.length <= keep) return [];
-  return frames.slice(0, frames.length - keep);
+  return frames.slice(0, frames.length - keep).filter((f) => f !== protect);
 }

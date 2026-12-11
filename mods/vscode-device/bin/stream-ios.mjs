@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { frameName, parseJpegSize, pruneOldFrames } from "../frames.js";
+import { frameName, maxFrameSeq, parseJpegSize, pruneOldFrames } from "../frames.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -44,7 +44,7 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("exit", cleanup);
 
-  let seq = 0;
+  let seq = maxFrameSeq(readdirSync(opts.outDir));
   let dims = { width: 1179, height: 2556 };
   let failures = 0;
 
@@ -71,7 +71,7 @@ async function main() {
       }));
       renameSync(metaTmp, metaDst);
 
-      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6)) {
+      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
         try { unlinkSync(join(opts.outDir, old)); } catch {}
       }
       failures = 0;

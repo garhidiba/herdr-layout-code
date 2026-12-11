@@ -12,6 +12,7 @@ import {
   parseScrcpyVersion,
   frameName,
   frameDirKey,
+  maxFrameSeq,
   pruneOldFrames,
 } from "../frames.js";
 import { captureInitialFrame } from "../bin/stream-android.mjs";
@@ -141,4 +142,17 @@ printf '\\377\\330FAKEJPG\\377\\331'
     dims: { width: 1080, height: 2400 },
     env: { ...env, FAIL_ADB: "1" },
   }), false);
+});
+
+test("maxFrameSeq and pruneOldFrames protect newly written lower-numbered frames", () => {
+  assert.equal(maxFrameSeq([]), 0);
+  assert.equal(maxFrameSeq(["meta.json", "owner.txt", "f-000012.jpg", "f-000453.jpg", "f-000089.jpg"]), 453);
+
+  const files = ["f-000089.jpg", "f-000448.jpg", "f-000449.jpg", "f-000450.jpg", "f-000451.jpg", "f-000452.jpg", "f-000453.jpg"];
+  const pruned = pruneOldFrames(files, 6, "f-000089.jpg");
+  assert.equal(pruned.includes("f-000089.jpg"), false);
+  assert.deepEqual(pruned, []);
+
+  const prunedUnprotected = pruneOldFrames(files, 6);
+  assert.deepEqual(prunedUnprotected, ["f-000089.jpg"]);
 });
