@@ -1,5 +1,5 @@
 #!/bin/sh
-# A Claude Code PostToolUse hook (see claude-hook.md): after a Bash command that starts an emulator or simulator or runs
+# A Claude Code PostToolUse hook (see README.md here): after a Bash command that starts an emulator or simulator or runs
 # an app on a device, ask Herdr's Devices column to show itself (herdr-device open). Anything else, or any failure,
 # exits 0 without a word, so the agent never sees this hook.
 input=$(cat)
