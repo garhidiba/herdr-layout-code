@@ -563,3 +563,53 @@ test("collapsible device list toggle hides devices-list and gives its width back
   assert.ok(byId(tree, "devices-list"));
   assert.equal(call(tree, "stage-screen", "w"), widthWithList);
 });
+
+test("devices-list-sash resizes device list in stacked and wide 2-column layouts and persists size", async () => {
+  const emuKey = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+
+  // Stacked (panel) mode: vertical row resize sash
+  const panelView = setup();
+  await click(draw(panelView), `mirror-${emuKey}`);
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  await panelView.pollFrame(panelView.activeMirror(), fakeCx());
+  call(draw(panelView), "device-column", "on_size_change")({ width: 380, height: 700 }, fakeCx());
+
+  let tree = draw(panelView);
+  assert.ok(byId(tree, "devices-list-sash"));
+  assert.equal(call(tree, "devices-list-sash", "h"), 6);
+  const initListH = call(tree, "devices-list", "h");
+  const initStageH = call(tree, "stage-screen", "h");
+
+  // Drag sash upward (y: 480 -> 390) to grow list height by 90px
+  call(tree, "devices-list-sash", "on_mouse_down")({ position: { x: 200, y: 480 } }, fakeCx());
+  tree = draw(panelView);
+  call(tree, "device-column", "on_mouse_move")({ position: { x: 200, y: 390 } }, fakeCx());
+  call(draw(panelView), "device-column", "on_mouse_up")({}, fakeCx());
+
+  tree = draw(panelView);
+  assert.equal(call(tree, "devices-list", "h"), initListH + 90);
+  assert.ok(call(tree, "stage-screen", "h") < initStageH, "stage shrinks when stacked list grows");
+  assert.equal(world.shared.get("vscode-device.list-size")?.h, initListH + 90);
+
+  // Wide tab mode: horizontal col resize sash
+  const tabView = setup({ props: { tab: true } });
+  await click(draw(tabView), `mirror-${emuKey}`);
+  await tabView.pollFrame(tabView.activeMirror(), fakeCx());
+  call(draw(tabView), "device-column", "on_size_change")({ width: 900, height: 800 }, fakeCx());
+
+  tree = draw(tabView);
+  assert.equal(call(tree, "devices-list-sash", "w"), 6);
+  const initListW = call(tree, "devices-list", "w");
+
+  // Drag sash left (x: 640 -> 560) to widen list by 80px
+  call(tree, "devices-list-sash", "on_mouse_down")({ position: { x: 640, y: 300 } }, fakeCx());
+  tree = draw(tabView);
+  call(tree, "device-column", "on_mouse_move")({ position: { x: 560, y: 300 } }, fakeCx());
+  call(draw(tabView), "device-column", "on_mouse_up")({}, fakeCx());
+
+  tree = draw(tabView);
+  assert.equal(call(tree, "devices-list", "w"), initListW + 80);
+  assert.equal(world.shared.get("vscode-device.list-size")?.w, initListW + 80);
+});

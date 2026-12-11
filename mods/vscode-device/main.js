@@ -31,6 +31,10 @@ const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
 const FRAME_POLL_MS = 65;
 const SCROLL_THROTTLE_MS = 120;
 const RESIZE_DEBOUNCE_MS = 600;
+const LIST_SIZE = "vscode-device.list-size";
+const LIST_W_DEFAULT = 260, LIST_W_MIN = 180, LIST_W_MAX = 480;
+const LIST_H_DEFAULT = 180, LIST_H_MIN = 80;
+const LIST_SASH = 6;
 const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findNode(c, id)).find(Boolean) ?? null;
 const activeMachine = () => spaces().find(s => s.active)?.machine ?? null;
 const isNodeShown = (tree, id) => { const n = findNode(tree, id); return Boolean(n && !n.hidden); };
@@ -80,6 +84,10 @@ export default class Devices extends View {
     this.stageKey = p.stageKey ?? null; // device key currently shown in the Embedded Screen Stage
     this.zoomed = false;               // 1x <-> 1.5x stage zoom toggle
     this.listOpen = true;              // collapsible device list while a stage is active
+    const savedList = shared(LIST_SIZE);
+    this.listW = Number.isFinite(savedList?.w) ? savedList.w : LIST_W_DEFAULT;
+    this.listH = Number.isFinite(savedList?.h) ? savedList.h : LIST_H_DEFAULT;
+    this.listDrag = null;              // { axis: "x" | "y", start, orig } while dragging list sash
     this.width = null;
     this.height = null;
     this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
@@ -141,13 +149,23 @@ export default class Devices extends View {
     return mirrors[0];
   }
 
+  clampListW(w) {
+    return Math.round(Math.max(LIST_W_MIN, Math.min(LIST_W_MAX, Math.max(LIST_W_MIN, (this.width ?? 900) - 320), w)));
+  }
+
+  clampListH(h) {
+    return Math.round(Math.max(LIST_H_MIN, Math.min(Math.max(LIST_H_MIN + 40, (this.height ?? 600) - 280), h)));
+  }
+
   stageFit(meta = null) {
     const wide = this.isTab && (this.width ?? 0) >= 680;
-    const listSide = wide && this.listOpen ? 260 : 0;
+    const listW = this.clampListW(this.listW);
+    const listH = this.clampListH(this.listH);
+    const listSide = wide && this.listOpen ? listW + LIST_SASH : 0;
     const maxW = wide ? Math.max(220, (this.width ?? 900) - listSide - 32 - RAIL_W) : Math.max(180, (this.width ?? 360) - 24 - RAIL_W);
     const maxH = wide || !this.listOpen
       ? Math.max(260, (this.height ?? 600) - 150)
-      : (this.height ? Math.max(220, Math.min(480, Math.round((this.height - 150) * 0.65))) : 420);
+      : (this.height ? Math.max(180, this.height - 36 - LIST_SASH - listH - 110) : 420);
     const fit = fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
     return this.zoomed ? { width: Math.round(fit.width * 1.5), height: Math.round(fit.height * 1.5) } : fit;
   }
@@ -422,17 +440,17 @@ export default class Devices extends View {
       const showList = this.listOpen;
       const twoColStage = wide && showList;
       return v_flex().id("device-stage").bg(t.raised).border_color(t.border)
-        .when(wide || !showList, el => el.flex_1().min_w(0).h_full().min_h(0))
+        .flex_1().min_w(0).min_h(0)
+        .when(wide || !showList, el => el.h_full())
         .when(twoColStage, el => el.border_r(1))
-        .when(!wide && showList, el => el.flex_none().border_b(1))
+        .when(!wide && showList, el => el.border_b(1))
         .when(Boolean(multiHeader), el => el.child(multiHeader))
         .when(!multiHeader, el => el.child(h_flex().id("stage-header").h(32).flex_none().px(10).gap(6).items_center()
           .child(dot)
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(m.title ?? deviceName(dObj)))
           .child(popoutBtn)
           .child(ghost("stage-stop", "Stop", (cx) => stopOne(m, key, cx), { tip: "Stop mirroring" }))))
-        .child(h_flex().px(10).pb(8).gap(8).justify_center().items_center()
-          .when(wide || !showList, el => el.flex_1().min_h(0))
+        .child(h_flex().px(10).pb(8).gap(8).justify_center().items_center().flex_1().min_h(0)
           .child(screenBox)
           .child(stageRail))
         .child(stageControls);
@@ -497,7 +515,8 @@ export default class Devices extends View {
         .child(ghost(`log-${key}`, android ? "Logcat" : "Log", () => this.log(d, machine),
           { disabled: !space, tip: space ? "Follow its log in a new tab" : `Open a space on ${machine} first` }));
       const link = open ? this.link : null;
-      const listWidth = wide && Boolean(activeStageMirror) ? 260 : (this.width ?? Infinity);
+      const listW = this.clampListW(this.listW);
+      const listWidth = wide && Boolean(activeStageMirror) ? listW : (this.width ?? Infinity);
       const actionsH = ACTIONS_H + (android && listWidth < ACTIONS_WRAP ? ACTIONS_LINE : 0);
       const linkRow = h_flex().h(26).gap(6).items_center()
         .child(div().id(`link-field-${key}`).flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(5).bg(t.background).border_1().border_color(t.border)
@@ -547,11 +566,22 @@ export default class Devices extends View {
     const stage = renderStage();
     const showList = !stage || this.listOpen;
     const twoCol = wide && Boolean(stage) && showList;
+    const listW = this.clampListW(this.listW);
+    const listH = this.clampListH(this.listH);
     const listEl = v_flex().id("devices-list").min_h(0).pt(6).overflow_y_scrollbar()
-      .when(twoCol, el => el.w(260).flex_none().h_full())
-      .when(!twoCol, el => el.flex_1())
+      .when(twoCol, el => el.w(listW).flex_none().h_full())
+      .when(!twoCol && Boolean(stage), el => el.h(listH).flex_none().w_full())
+      .when(!twoCol && !stage, el => el.flex_1())
       .when(Boolean(empty), el => el.child(div().px(16).py(12).text_size(12.5).text_color(t.dim).child(empty)))
       .when(!empty, el => el.children(machines.map(group)));
+
+    const listSash = Boolean(stage) && showList
+      ? twoCol
+        ? div().id("devices-list-sash").w(LIST_SASH).h_full().flex_none().cursor_col_resize().hover(s => s.bg(t.border))
+          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.listDrag = { axis: "x", start: e.position.x, orig: listW }; cx.notify(); })
+        : div().id("devices-list-sash").h(LIST_SASH).w_full().flex_none().cursor_row_resize().hover(s => s.bg(t.border))
+          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.listDrag = { axis: "y", start: e.position.y, orig: listH }; cx.notify(); })
+      : null;
 
     const card = v_flex().id("devices").flex_1().min_w(0).h_full().min_h(0).overflow_hidden().bg(t.background)
       .when(!isTab, el => el.rounded(10).border_1().border_color(t.border))
@@ -567,8 +597,8 @@ export default class Devices extends View {
         .child(h_flex().p(2).gap(2).rounded(6).border_1().border_color(t.border).child(segment("active", active ? active : "This computer")).child(segment("all", "All")))
         .child(div().id("devices-refresh").size(24).flex().items_center().justify_center().rounded(5).text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Look again").on_click(() => setShared(KICK, Date.now())).child("↻")))
-      .when(twoCol, el => el.child(h_flex().id("devices-body").flex_1().min_h(0).child(stage).child(listEl)))
-      .when(!twoCol, el => el.when(Boolean(stage), s => s.child(stage)).when(showList, s => s.child(listEl)));
+      .when(twoCol, el => el.child(h_flex().id("devices-body").flex_1().min_h(0).child(stage).child(listSash).child(listEl)))
+      .when(!twoCol, el => el.when(Boolean(stage), s => s.child(stage)).when(Boolean(listSash), s => s.child(listSash)).when(showList, s => s.child(listEl)));
 
     const left = !isTab && ["panel", "image-panel"].some(id => isNodeShown(tree, id));
     return h_flex().id("device-column").size_full().min_h(0)
@@ -579,6 +609,19 @@ export default class Devices extends View {
           cx.notify();
         }
       })
+      .when(Boolean(this.listDrag), el => el
+        .on_mouse_move((e, cx) => {
+          const drag = this.listDrag;
+          if (!drag) return;
+          if (drag.axis === "x") this.listW = this.clampListW(drag.orig + (drag.start - e.position.x));
+          else this.listH = this.clampListH(drag.orig + (drag.start - e.position.y));
+          cx.notify();
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          this.listDrag = null;
+          setShared(LIST_SIZE, { w: this.listW, h: this.listH });
+          cx.notify();
+        }))
       .when(left, el => el.child(div().id("device-sash").w(6).h_full().flex_none().cursor_col_resize()
         .hover(s => s.bg(t.border))
         .on_mouse_down("left", (e, cx) => {
