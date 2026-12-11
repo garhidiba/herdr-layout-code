@@ -29,6 +29,8 @@ test("a command from nextCommand()", () => {
   assert.deepEqual(parseCommand("open"), { action: "open", serial: null });
   assert.deepEqual(parseCommand("open:A1B2C3D4-0000-1111-2222-333344445555"), { action: "open", serial: "A1B2C3D4-0000-1111-2222-333344445555" });
   assert.deepEqual(parseCommand("mirror:emulator-5554"), { action: "mirror", serial: "emulator-5554" });
+  assert.deepEqual(parseCommand("open-tab"), { action: "open-tab", serial: null });
+  assert.deepEqual(parseCommand("open-tab:emulator-5554"), { action: "open-tab", serial: "emulator-5554" });
   assert.equal(parseCommand("mirror"), null);
   assert.equal(parseCommand("focus"), null);
 });

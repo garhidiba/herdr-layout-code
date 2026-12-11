@@ -61,9 +61,10 @@ export function createWatcher(io) {
     for (const m of order) { const d = scans[m]?.devices?.find(x => x.serial === serial); if (d) return { machine: m || null, device: d }; }
     return null;
   };
+  const isMirrored = (key) => Boolean(key) && (io.shared(MIRRORS) ?? []).some(w => deviceKey(w.machine, w.serial) === key);
   const show = (key) => {
     io.run("layout.show", { id: COLUMN });
-    if (key) io.setShared(FOCUS, { key, at: Date.now() });
+    if (key && !isMirrored(key)) io.setShared(FOCUS, { key, at: Date.now() });
   };
   const wantMirror = (machine, device) => {
     const list = io.shared(MIRRORS) ?? [];
@@ -82,10 +83,15 @@ export function createWatcher(io) {
   function handle(req, machine, active) {
     if (!req) return;
     const hit = req.serial ? (machine !== undefined ? { machine, device: scans[machine ?? ""]?.devices?.find(d => d.serial === req.serial) } : find(req.serial, active)) : null;
+    if (req.action === "open-tab") {
+      const stageKey = hit?.device ? deviceKey(hit.machine, req.serial) : undefined;
+      io.run("tab.new", { name: "Devices", mod: "vscode-device", props: stageKey ? { tab: true, stageKey } : { tab: true } });
+      return;
+    }
     if (req.action === "open") return show(hit?.device ? deviceKey(hit.machine, req.serial) : null);
     if (!hit?.device) return io.notify({ title: "Devices", body: `No device ${req.serial} to mirror`, level: "warning" });
-    show(deviceKey(hit.machine, req.serial));
     if (hit.device.platform === "android" || (hit.device.platform === "ios" && !hit.machine)) wantMirror(hit.machine, hit.device);
+    show(deviceKey(hit.machine, req.serial));
   }
 
   async function mirrors(rows, now) {
@@ -141,12 +147,13 @@ export function createWatcher(io) {
         const dismissed = new Set(io.shared(DISMISSED) ?? []);
         const opening = fresh.filter(k => !dismissed.has(k));
         const devices = fresh.map(k => scans[active ?? ""].devices.find(d => deviceKey(active, d.serial) === k));
+        if (settings.autoMirror) for (const d of devices) if (d && mirrorReach(active, rows.find(r => r.name === active), deps, d.platform).ok) wantMirror(active, d);
         if (settings.autoOpen && opening.length) {
           const d = devices[fresh.indexOf(opening[0])];
-          if (!shown) show(opening[0]); else io.setShared(FOCUS, { key: opening[0], at: now });
+          const focusKey = isMirrored(opening[0]) ? null : opening[0];
+          if (!shown) show(focusKey); else if (focusKey) io.setShared(FOCUS, { key: focusKey, at: now });
           io.notify({ title: `${deviceName(d)} is ready`, body: `${deviceKind(d)}${active ? ` on ${active}` : ""}`, level: "info", timeout: 4000 });
         }
-        if (settings.autoMirror) for (const d of devices) if (d && mirrorReach(active, rows.find(r => r.name === active), deps, d.platform).ok) wantMirror(active, d);
       }
 
       await mirrors(rows, now);

@@ -1,1 +1,8 @@
-{ "place": "none", "title": "Devices", "palette": [{ "title": "Devices: Show or Hide", "command": "layout.toggle", "args": { "id": "device-panel" }, "words": "android ios emulator simulator scrcpy adb" }] }
+{
+  "place": "none",
+  "title": "Devices",
+  "palette": [
+    { "title": "Devices: Show or Hide", "command": "layout.toggle", "args": { "id": "device-panel" }, "words": "android ios emulator simulator scrcpy adb" },
+    { "title": "Devices: Open in Tab", "command": "tab.new", "args": { "name": "Devices", "mod": "vscode-device", "props": { "tab": true } }, "words": "android ios emulator simulator scrcpy adb tab" }
+  ]
+}

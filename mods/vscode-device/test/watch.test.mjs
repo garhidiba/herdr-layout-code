@@ -160,3 +160,21 @@ test("state publishes ffmpeg and scrcpy-server dependency status from DEPS_CHECK
   await watcher.pass(null, false);
   assert.deepEqual(w.shared.get(STATE).deps, { ffmpeg: true, scrcpy: true, scrcpyServer: true });
 });
+
+test("nextCommand open-tab opens Devices in a tab", async () => {
+  const { w, watcher } = world();
+  w.devices[""] = [["emulator-5554", "device"]];
+  await watcher.pass(null, false);
+  watcher.command("open-tab", null);
+  assert.deepEqual(w.runs.at(-1), ["tab.new", { name: "Devices", mod: "vscode-device", props: { tab: true } }]);
+});
+
+test("autoOpen + autoMirror does not set FOCUS for a device that is already being mirrored", async () => {
+  const { w, watcher } = world({ settings: '{"device.autoOpen": true, "device.autoMirror": true}' });
+  await watcher.pass(null, false);
+  w.devices[""] = [["emulator-5554", "device"]];
+  await watcher.pass(null, false);
+  assert.equal(shows(w), 1);
+  assert.deepEqual(w.shared.get(MIRRORS).map(m => m.serial), ["emulator-5554"]);
+  assert.equal(w.shared.get(FOCUS), undefined);
+});
