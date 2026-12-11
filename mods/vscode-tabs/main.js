@@ -257,7 +257,7 @@ export default class Tabs extends View {
           cx.stop_propagation();
           const file = tabFileOf(c.id, space, panes(), withDetails(terminals(), shared(DETAILS)), shared("vscode-viewer.focused"));
           // Its rows: Rename, New tab, Move into tab… (a tab of one terminal), Move ‹pane› to new tab for each of several panes, Close.
-          const mine = panes().filter(p => p.tab === c.id), movable = shown.length > 1 && mine.length === 1 && mine[0].terminal;
+          const mine = panes().filter(p => p.tab === c.id), movable = shown.length > 1 && mine.length === 1 && (mine[0].terminal || mine[0].mod === "vscode-device");
           const rows = 3 + (movable ? 1 : 0) + (mine.length > 1 ? mine.length : 0);
           openOverlay(file ? { mod: "vscode-explorer", kind: "popup", ...TAB_MENU, props: { tabMenu: { ...file, dirty: [...dirty] } } }
             : { mod: "vscode-menu", kind: "popup", width: 240, height: 19 + 31 * rows, props: { tab: "tab", target: { id: c.id, space: space.id } } });

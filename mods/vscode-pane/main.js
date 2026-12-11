@@ -93,7 +93,7 @@ export default class Pane extends View {
     const st = p.status;
     const pane = p.pane;
     const shipped = (id, file, tip, command, args) => this.button(t, id, `mods/pane/${file}.svg`, tip, () => run(command, args));
-    const source = p.terminal ? { terminal: p.terminal } : p.mod === "vscode-viewer" ? { pane } : null;
+    const source = p.terminal ? { terminal: p.terminal } : (p.mod === "vscode-viewer" || p.mod === "vscode-device") ? { pane } : null;
     const sharedTab = source && panes().filter((x) => x.tab === p.tab).length > 1;
     return h_flex()
       .id(`pane-head-${pane}`)

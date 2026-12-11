@@ -115,5 +115,6 @@ export function zoneRect(rect, zone) {
 export function dragSource(id, shown, panes) {
   const mine = panes.filter(p => p.tab === id);
   if (id === shown || mine.length !== 1) return null;
-  return mine[0].terminal ? { terminal: mine[0].terminal } : mine[0].mod === "vscode-viewer" ? { pane: mine[0].pane } : null;
+  if (mine[0].terminal) return { terminal: mine[0].terminal };
+  return mine[0].mod === "vscode-viewer" || mine[0].mod === "vscode-device" ? { pane: mine[0].pane } : null;
 }

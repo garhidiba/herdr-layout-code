@@ -98,14 +98,16 @@ test("a drop splits the pane under the pointer, by that pane's own zones", () =>
   assert.deepEqual(dropTarget([], area, { x: 586, y: 750 }), { beside: null, rect: area, zone: "down" });
 });
 
-test("a dragged tab moves its one pane, a terminal or a viewer; not the shown tab or a tab of several panes", () => {
+test("a dragged tab moves its one pane, a terminal, a viewer, or a Devices pane; not the shown tab or a tab of several panes", () => {
   const panes = [
     { pane: "p1", tab: "a", terminal: "t1" }, { pane: "p2", tab: "b", terminal: "t2" },
     { pane: "p3", tab: "c", terminal: null, mod: "vscode-viewer" }, { pane: "p4", tab: "d", terminal: "t4" }, { pane: "p5", tab: "d", terminal: "t5" },
     { pane: "p6", tab: "e", terminal: null, mod: "other-mod" },
+    { pane: "p7", tab: "f", terminal: null, mod: "vscode-device" },
   ];
   assert.deepEqual(dragSource("b", "a", panes), { terminal: "t2" });
   assert.deepEqual(dragSource("c", "a", panes), { pane: "p3" });
+  assert.deepEqual(dragSource("f", "a", panes), { pane: "p7" });
   for (const id of ["a", "d", "e", "gone"]) assert.equal(dragSource(id, "a", panes), null, id);
 });
 

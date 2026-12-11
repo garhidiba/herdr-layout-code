@@ -40,18 +40,20 @@ export function createMover({ run, panes, spaces, viewerOf = () => null, remembe
   const until = async (ok, sleep) => { for (let w = 0; !ok() && w < WAIT_MS; w += STEP_MS) await sleep(STEP_MS); return ok() ?? false; };
   const stop = (reason) => { fail(reason); return false; };
   return async function move({ terminal = null, pane = null, into = null, place = "tab", beside = null, name = null }, sleep) {
-    const from = terminal ? panes().find(p => p.terminal === terminal) : panes().find(p => p.pane === pane && p.mod === "vscode-viewer");
+    const isMovableMod = (m) => m === "vscode-viewer" || m === "vscode-device";
+    const from = terminal ? panes().find(p => p.terminal === terminal) : panes().find(p => p.pane === pane && isMovableMod(p.mod));
     if (!from || into === from.tab || (into ? !PLACES[place] : place !== "tab")) return false;
-    const viewer = terminal ? null : viewerOf(from.pane);
-    if (!terminal && !viewer?.file) return stop("Can't move this viewer: its file isn't known yet. Click into it and try again.");
-    if (!terminal && viewer?.dirty) return stop("Save before moving this viewer.");
+    const isDevice = !terminal && from.mod === "vscode-device";
+    const viewer = terminal || isDevice ? null : viewerOf(from.pane);
+    if (!terminal && !isDevice && !viewer?.file) return stop("Can't move this viewer: its file isn't known yet. Click into it and try again.");
+    if (!terminal && !isDevice && viewer?.dirty) return stop("Save before moving this viewer.");
     // Beside `beside` (the pane a drag was dropped on), else the target tab's focused pane, else its last one; a new
     // tab only for a pane that shares its tab.
     const there = into ? panes().filter(p => p.tab === into) : [];
     const target = there.find(p => p.pane === beside) ?? there.find(p => p.focused) ?? there[there.length - 1];
     if (into ? !target : !panes().some(p => p.tab === from.tab && p.pane !== from.pane)) return false;
     const [side, swap] = PLACES[place] ?? [place];
-    const title = name ?? tabName(from, viewer);
+    const title = isDevice ? (name ?? from.title ?? "Devices") : (name ?? tabName(from, viewer));
     let shown; // the moved pane's panes() row once it shows
     if (terminal) {
       run("terminal.park", { terminal });
@@ -68,13 +70,15 @@ export function createMover({ run, panes, spaces, viewerOf = () => null, remembe
       run("terminal.keep", { terminal, place: side });
       shown = await until(() => panes().find(p => p.terminal === terminal), sleep);
     } else {
-      const before = new Set(panes().map(p => p.pane)), props = { file: viewer.file, on: viewer.on ?? null };
+      const mod = from.mod;
+      const before = new Set(panes().map(p => p.pane));
+      const props = isDevice ? { tab: true } : { file: viewer.file, on: viewer.on ?? null };
       const space = spaces().find(s => s.tabs.some(t => t.id === from.tab));
-      if (target) run("pane.split", { direction: side, pane: target.pane, mod: "vscode-viewer", props });
-      else run("tab.new", { name: title, space: space?.id, mod: "vscode-viewer", props });
-      shown = await until(() => panes().find(p => p.mod === "vscode-viewer" && !before.has(p.pane) && (!into || p.tab === into)), sleep);
+      if (target) run("pane.split", { direction: side, pane: target.pane, mod, props });
+      else run("tab.new", { name: title, space: space?.id, mod, props });
+      shown = await until(() => panes().find(p => p.mod === mod && !before.has(p.pane) && (!into || p.tab === into)), sleep);
       if (!shown) return stop(`Can't move ${title}: its new pane didn't show up.`);
-      remember(shown.pane, props);
+      if (!isDevice) remember(shown.pane, props);
       run("pane.close", { pane: from.pane });
     }
     if (!shown) return stop(`Can't move ${title ?? "this pane"}: Herdr didn't show it again.`);

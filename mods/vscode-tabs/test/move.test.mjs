@@ -183,3 +183,35 @@ test("a dirty viewer is blocked from moving so unsaved edits aren't lost", async
   assert.deepEqual(h.calls, []);
   assert.deepEqual(h.failed, ["Save before moving this viewer."]);
 });
+
+test("a vscode-device tab splits into another tab with { tab: true }, closes old pane, and cleans up empty tab", async () => {
+  const h = harness({ empty: true });
+  h.tabs.push({ id: "dev" });
+  h.panes.push({ pane: "pd", tab: "dev", terminal: null, mod: "vscode-device", title: "Devices" });
+
+  assert.equal(await h.move({ pane: "pd", into: "a", place: "left" }), true);
+  assert.deepEqual(h.calls, [
+    ["pane.split", { direction: "right", pane: "p1", mod: "vscode-device", props: { tab: true } }],
+    ["pane.close", { pane: "pd" }],
+    ["tab.select", { id: "a" }],
+    ["pane.focus", { pane: "pv2" }],
+    ["pane.swap", { direction: "left" }],
+    ["tab.close", { id: "dev" }],
+  ]);
+  assert.deepEqual(h.remembered, [], "vscode-device does not write to VIEWER_FILES");
+  assert.equal(h.failed.length, 0);
+});
+
+test("a vscode-device pane sharing a tab moves out to a new tab named Devices", async () => {
+  const h = harness();
+  h.panes.push({ pane: "pd", tab: "a", terminal: null, mod: "vscode-device" });
+
+  assert.equal(await h.move({ pane: "pd", into: null, place: "tab" }), true);
+  assert.deepEqual(h.calls, [
+    ["tab.new", { name: "Devices", space: "s", mod: "vscode-device", props: { tab: true } }],
+    ["pane.close", { pane: "pd" }],
+    ["tab.select", { id: "n" }],
+    ["pane.focus", { pane: "pvn" }],
+  ]);
+  assert.deepEqual(h.remembered, []);
+});

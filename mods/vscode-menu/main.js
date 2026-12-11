@@ -25,11 +25,11 @@ async function checkout(folder, on) {
 
 // vscode-tabs' move.js MOVE_REQUEST: the tab bar moves a pane between tabs ({ terminal | pane, into, place, name?, at }).
 const MOVE = "vscode-tabs.move";
-// "Move into tab…": the "move" rows below (Menu.list shows them in place), for terminal `terminal` now in tab `from`,
-// when its space has another tab.
-function moveInto(terminal, from) {
+// "Move into tab…": the "move" rows below (Menu.list shows them in place), for a terminal or movable mod pane
+// (`{ terminal }` or `{ pane }`) now in tab `from`, when its space has another tab.
+function moveInto(source, from) {
   const space = spaces().find((s) => s.tabs.some((c) => c.id === from));
-  return space && space.tabs.length > 1 ? [["Move into tab…", "move.list", { terminal, from, space: space.id }]] : [];
+  return space && space.tabs.length > 1 ? [["Move into tab…", "move.list", { ...source, from, space: space.id }]] : [];
 }
 
 // A pane as a menu names it: an editor's file (its title "● a.ts — vsedit"), else its title or program.
@@ -59,11 +59,12 @@ function items(p, git) {
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
-        // Any terminal can join another tab (vscode-tabs' move.js); one sharing its tab (an editor moved in) can get a
-        // tab of its own again, named after an editor's file. Sub-agents go back under their parent instead.
-        ...(term && !parent ? moveInto(term.address, pane?.tab) : []),
-        ...(term && !parent && panes().filter((x) => x.tab === pane?.tab).length > 1
-          ? [["Move to new tab", MOVE, { terminal: term.address, into: null, place: "tab" }]]
+        // Any terminal (or Devices/Viewer mod pane) can join another tab (vscode-tabs' move.js); one sharing its tab
+        // can get a tab of its own again. Sub-agents go back under their parent instead.
+        ...(term && !parent ? moveInto({ terminal: term.address }, pane?.tab)
+          : (pane?.mod === "vscode-device" || pane?.mod === "vscode-viewer") ? moveInto({ pane: pane.pane }, pane.tab) : []),
+        ...(((term && !parent) || pane?.mod === "vscode-device" || pane?.mod === "vscode-viewer") && panes().filter((x) => x.tab === pane?.tab).length > 1
+          ? [["Move to new tab", MOVE, { ...(term ? { terminal: term.address } : { pane: pane.pane }), into: null, place: "tab" }]]
           : []),
         ...(cwd && !String(tg.pane).includes("/") ? [["Open in VS Code", "vscode.open", { folder: cwd }], ["Open in Finder", "finder.open", { folder: cwd }]] : []),
         ["Close pane", "pane.close", { pane: tg.pane }],
@@ -73,19 +74,23 @@ function items(p, git) {
       // A tab of one terminal can join another tab as a pane (several panes would lose their layout); a tab of several
       // (moved together) can give each its own tab again. vscode-tabs sizes the popup for these rows.
       const mine = panes().filter((x) => x.tab === tg.id);
+      const singleMove = mine.length === 1
+        ? (mine[0].terminal ? { terminal: mine[0].terminal } : mine[0].mod === "vscode-device" ? { pane: mine[0].pane } : null)
+        : null;
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
-        ...(mine.length === 1 && mine[0].terminal ? moveInto(mine[0].terminal, tg.id) : []),
+        ...(singleMove ? moveInto(singleMove, tg.id) : []),
         ...(mine.length > 1 ? mine.map((x) => [`Move ${paneTitle(x)} to new tab`, MOVE, { ...(x.terminal ? { terminal: x.terminal } : { pane: x.pane }), into: null, place: "tab" }]) : []),
         ["Close", "tab.close", { id: tg.id }],
       ];
     }
-    // The tabs a terminal can join (vscode-tabs' move.js): right of, then below, each other tab of its space.
+    // The tabs a terminal or mod pane can join (vscode-tabs' move.js): right of, then below, each other tab of its space.
     case "move": {
       const others = (spaces().find((s) => s.id === tg.space)?.tabs ?? []).filter((c) => c.id !== tg.from);
       const title = (c) => (c.named ? c.name : panes().find((x) => x.tab === c.id)?.title || c.name);
-      const rows = (place, word) => others.map((c, i) => [`${word} ${title(c)}`, MOVE, { terminal: tg.terminal, into: c.id, place }, place === "down" && i === 0]);
+      const source = tg.terminal ? { terminal: tg.terminal } : { pane: tg.pane };
+      const rows = (place, word) => others.map((c, i) => [`${word} ${title(c)}`, MOVE, { ...source, into: c.id, place }, place === "down" && i === 0]);
       return [...rows("right", "Right of"), ...rows("down", "Below")];
     }
     case "space":
