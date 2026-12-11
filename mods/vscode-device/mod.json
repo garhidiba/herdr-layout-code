@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Devices", "palette": [{ "title": "Devices: Show or Hide", "command": "layout.toggle", "args": { "id": "device-panel" }, "words": "android ios emulator simulator scrcpy adb" }] }
