@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// Streams an Android device screen into rolling JPEG frames + meta.json:
+// scrcpy-server (raw H.264 over adb forward) -> ffmpeg MJPEG pipe -> atomic frame files.
+import { spawn, execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { dirname, join } from "node:path";
+import { createJpegSplitter, frameName, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
+
+function parseArgs(argv) {
+  const out = { maxSize: 720, maxFps: 15, port: 27183 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--serial") out.serial = argv[++i];
+    else if (a === "--out-dir") out.outDir = argv[++i];
+    else if (a === "--port") out.port = Number(argv[++i]);
+    else if (a === "--adb-socket") out.adbSocket = argv[++i];
+    else if (a === "--max-size") out.maxSize = Number(argv[++i]);
+    else if (a === "--max-fps") out.maxFps = Number(argv[++i]);
+  }
+  if (!out.serial || !out.outDir || !Number.isFinite(out.port)) {
+    throw new Error("Usage: stream-android.mjs --serial <serial> --out-dir <dir> --port <port> [--adb-socket <socket>]");
+  }
+  return out;
+}
+
+function findScrcpyServer() {
+  const candidates = [
+    process.env.SCRCPY_SERVER_PATH,
+    "/opt/homebrew/share/scrcpy/scrcpy-server",
+    "/usr/local/share/scrcpy/scrcpy-server",
+  ].filter(Boolean);
+  for (const p of candidates) if (existsSync(p)) return p;
+  try {
+    const bin = execFileSync("sh", ["-c", "command -v scrcpy"], { encoding: "utf8" }).trim();
+    if (bin) {
+      const rel = join(dirname(bin), "..", "share", "scrcpy", "scrcpy-server");
+      if (existsSync(rel)) return rel;
+    }
+  } catch {}
+  return null;
+}
+
+function getScrcpyVersion() {
+  const out = execFileSync("scrcpy", ["--version"], { encoding: "utf8", timeout: 5000 });
+  const ver = parseScrcpyVersion(out);
+  if (!ver) throw new Error(`Unable to parse scrcpy version from: ${out.split(/\r?\n/)[0]}`);
+  return ver;
+}
+
+function connectFirstByte(port, { deadlineMs = 3000, retryMs = 100 } = {}) {
+  const start = Date.now();
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      if (Date.now() - start >= deadlineMs) {
+        return reject(new Error(`Timed out waiting for H.264 stream on 127.0.0.1:${port}`));
+      }
+      const sock = net.connect({ host: "127.0.0.1", port });
+      let settled = false;
+      const retry = () => {
+        if (settled) return;
+        settled = true;
+        sock.destroy();
+        setTimeout(attempt, retryMs);
+      };
+      sock.once("data", (firstChunk) => {
+        if (settled) return;
+        settled = true;
+        sock.pause();
+        sock.removeListener("error", retry);
+        sock.removeListener("close", retry);
+        sock.removeListener("end", retry);
+        resolve({ sock, firstChunk });
+      });
+      sock.once("error", retry);
+      sock.once("close", retry);
+      sock.once("end", retry);
+    };
+    attempt();
+  });
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const env = opts.adbSocket ? { ...process.env, ADB_SERVER_SOCKET: opts.adbSocket } : process.env;
+  const adb = (args, extra = {}) => execFileSync("adb", ["-s", opts.serial, ...args], { env, encoding: "utf8", timeout: 10000, ...extra });
+
+  const serverPath = findScrcpyServer();
+  if (!serverPath) throw new Error("scrcpy-server not found");
+  const version = getScrcpyVersion();
+  const scid = ((randomBytes(4).readUInt32BE(0) & 0x7fffffff) >>> 0).toString(16).padStart(8, "0");
+
+  mkdirSync(opts.outDir, { recursive: true });
+
+  let dims = { width: 1080, height: 2400 };
+  try {
+    const parsed = parseWmSize(adb(["shell", "wm", "size"]));
+    if (parsed) dims = parsed;
+  } catch {}
+
+  let serverChild = null;
+  let ffmpegChild = null;
+  let sock = null;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { sock?.destroy(); } catch {}
+    try { ffmpegChild?.kill("SIGTERM"); } catch {}
+    try { serverChild?.kill("SIGTERM"); } catch {}
+    try { adb(["shell", "pkill", "-f", `scrcpy.Server.*scid=${scid}`], { timeout: 3000 }); } catch {}
+    try { adb(["forward", "--remove", `tcp:${opts.port}`], { timeout: 3000 }); } catch {}
+    try { rmSync(opts.outDir, { recursive: true, force: true }); } catch {}
+  };
+
+  const exitClean = (code = 0) => {
+    cleanup();
+    process.exit(code);
+  };
+  process.on("SIGTERM", () => exitClean(0));
+  process.on("SIGINT", () => exitClean(0));
+  process.on("exit", cleanup);
+
+  adb(["push", serverPath, "/data/local/tmp/scrcpy-server.jar"]);
+  adb(["forward", `tcp:${opts.port}`, `localabstract:scrcpy_${scid}`]);
+
+  serverChild = spawn(
+    "adb",
+    [
+      "-s", opts.serial, "shell",
+      "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+      "app_process", "/", "com.genymobile.scrcpy.Server", version,
+      `scid=${scid}`,
+      "cleanup=false",
+      "tunnel_forward=true",
+      "send_dummy_byte=false",
+      "audio=false",
+      "control=false",
+      "raw_stream=true",
+      `max_size=${opts.maxSize}`,
+      `max_fps=${opts.maxFps}`,
+    ],
+    { env, stdio: ["ignore", "ignore", "pipe"] },
+  );
+  serverChild.on("exit", () => exitClean(0));
+
+  const conn = await connectFirstByte(opts.port);
+  sock = conn.sock;
+
+  ffmpegChild = spawn(
+    "ffmpeg",
+    [
+      "-nostdin", "-loglevel", "error", "-threads", "1",
+      "-probesize", "4096", "-analyzeduration", "100000",
+      "-fflags", "nobuffer", "-flags", "low_delay",
+      "-f", "h264", "-i", "pipe:0",
+      "-pix_fmt", "yuvj420p", "-strict", "unofficial",
+      "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "6", "pipe:1",
+    ],
+    { env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+
+  let seq = 0;
+  const push = createJpegSplitter((jpeg) => {
+    seq += 1;
+    const file = frameName(seq);
+    const tmpImg = join(opts.outDir, `${file}.tmp`);
+    const dstImg = join(opts.outDir, file);
+    writeFileSync(tmpImg, jpeg);
+    renameSync(tmpImg, dstImg);
+
+    const metaTmp = join(opts.outDir, "meta.json.tmp");
+    const metaDst = join(opts.outDir, "meta.json");
+    writeFileSync(metaTmp, JSON.stringify({
+      frame: file,
+      deviceWidth: dims.width,
+      deviceHeight: dims.height,
+      at: Date.now(),
+    }));
+    renameSync(metaTmp, metaDst);
+
+    try {
+      for (const old of pruneOldFrames(readdirSync(opts.outDir), 3)) {
+        try { unlinkSync(join(opts.outDir, old)); } catch {}
+      }
+    } catch {}
+  });
+
+  ffmpegChild.stdout.on("data", (chunk) => push(chunk));
+  ffmpegChild.on("exit", () => exitClean(0));
+  sock.on("close", () => exitClean(0));
+  sock.on("error", () => exitClean(1));
+  ffmpegChild.stdin.on("error", () => {});
+
+  ffmpegChild.stdin.write(conn.firstChunk);
+  sock.pipe(ffmpegChild.stdin);
+  sock.resume();
+}
+
+main().catch((err) => {
+  process.stderr.write(`${err?.message ?? err}\n`);
+  process.exit(1);
+});
