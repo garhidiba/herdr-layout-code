@@ -7,6 +7,7 @@
 // background pass (watch.js); the column draws from what it shares.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import * as fs from "fs/promises";
 import { exec, hc, run, notify, shared, setShared, spaces, layout, theme, props, openOverlay, readTextFile, appHome,
   nextCommand, checking, window } from "herdr";
 import { createWatcher, stopMirror, STATE, MIRRORS, FOCUS, KICK, COLUMN, PASS_MS } from "./watch.js";
@@ -28,7 +29,8 @@ const FRAME_POLL_MS = 65;
 const SCROLL_THROTTLE_MS = 120;
 const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findNode(c, id)).find(Boolean) ?? null;
 const activeMachine = () => spaces().find(s => s.active)?.machine ?? null;
-const columnShown = () => findNode(layout(), COLUMN)?.hidden === false;
+const isNodeShown = (tree, id) => { const n = findNode(tree, id); return Boolean(n && !n.hidden); };
+const columnShown = () => isNodeShown(layout(), COLUMN);
 
 // The floating copy: the background pass, the mod commands, the cleanup.
 class Watch {
@@ -112,7 +114,7 @@ export default class Devices extends View {
     const key = deviceKey(mirror.machine, mirror.serial);
     const dirKey = frameDirKey(mirror.machine, mirror.serial);
     const metaPath = `${appHome()}/mods/vscode-device/.frames/${dirKey}/meta.json`;
-    const raw = await readTextFile(metaPath).catch(() => null);
+    const raw = await fs.readFile(metaPath, "utf8").catch(() => readTextFile(metaPath).catch(() => null));
     if (!raw) return;
     let parsed;
     try { parsed = JSON.parse(raw); } catch { return; }
@@ -423,10 +425,11 @@ export default class Devices extends View {
         .when(Boolean(empty), el => el.child(div().px(16).py(12).text_size(12.5).text_color(t.dim).child(empty)))
         .when(!empty, el => el.children(machines.map(group))));
 
-    const left = ["panel", "image-panel"].some(id => findNode(tree, id)?.hidden === false);
+    const left = ["panel", "image-panel"].some(id => isNodeShown(tree, id));
     return h_flex().id("device-column").size_full().min_h(0)
       .on_size_change((s, cx) => { if (Math.abs((this.width ?? 0) - s.width) >= 1) { this.width = s.width; cx.notify(); } })
-      .when(left, el => el.child(div().id("device-sash").w(4).h_full().flex_none().cursor_col_resize()
+      .when(left, el => el.child(div().id("device-sash").w(6).h_full().flex_none().cursor_col_resize()
+        .hover(s => s.bg(t.border))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { sideResize: { x: e.position.x, column: COLUMN } } });

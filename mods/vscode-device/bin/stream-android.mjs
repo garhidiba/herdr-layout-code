@@ -154,10 +154,10 @@ async function main() {
     [
       "-nostdin", "-loglevel", "error", "-threads", "1",
       "-probesize", "4096", "-analyzeduration", "100000",
-      "-fflags", "nobuffer", "-flags", "low_delay",
+      "-flags", "low_delay",
       "-f", "h264", "-i", "pipe:0",
       "-pix_fmt", "yuvj420p", "-strict", "unofficial",
-      "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "6", "pipe:1",
+      "-f", "mjpeg", "-q:v", "6", "-flush_packets", "1", "pipe:1",
     ],
     { env, stdio: ["pipe", "pipe", "pipe"] },
   );
