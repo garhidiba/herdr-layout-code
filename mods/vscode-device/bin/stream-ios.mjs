@@ -71,7 +71,7 @@ async function main() {
       }));
       renameSync(metaTmp, metaDst);
 
-      for (const old of pruneOldFrames(readdirSync(opts.outDir), 3)) {
+      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6)) {
         try { unlinkSync(join(opts.outDir, old)); } catch {}
       }
       failures = 0;

@@ -18,8 +18,8 @@ const shipped = JSON.parse(readFileSync(new URL("../../../layouts/vscode.json", 
 const emu = { platform: "android", serial: "emulator-5554", state: "device", model: "Pixel 8", emulator: true };
 const usb = { platform: "android", serial: "R5CT", state: "unauthorized", model: null, emulator: false };
 const sim = { platform: "ios", serial: "SIM-1", state: "booted", model: "iPhone 15", runtime: "iOS 17.5", emulator: true };
-function setup({ devices = [emu, usb, sim], machines = [], scrcpy = true, deps = null, active = null } = {}) {
-  Object.assign(world, { shared: new Map(), files: new Map(), execs: [], runs: [], notes: [], hcs: [], overlays: [], props: {}, layout: structuredClone(shipped), window: { visible: true } });
+function setup({ devices = [emu, usb, sim], machines = [], scrcpy = true, deps = null, active = null, props = {} } = {}) {
+  Object.assign(world, { shared: new Map(), files: new Map(), execs: [], runs: [], notes: [], hcs: [], overlays: [], props, layout: structuredClone(shipped), window: { visible: true } });
   world.spaces = [{ id: "s1", active: true, machine: active }, ...machines.map((m, i) => ({ id: `r${i}`, active: false, machine: m.name }))];
   const resolvedDeps = deps ?? (typeof scrcpy === "boolean" ? { ffmpeg: true, scrcpy, scrcpyServer: scrcpy } : null);
   world.shared.set(STATE, { active, scrcpy, deps: resolvedDeps, machines: [
@@ -43,7 +43,7 @@ test("each device in a row: name, kind and serial; a note where adb can't use it
   assert.ok(out.indexOf("Pixel 8") < out.indexOf("R5CT") && out.indexOf("iPhone 15") < out.indexOf("R5CT"));
 });
 
-test("Mirror asks for a mirror; the same button reads Starting… then Stop, and Stop ends it", async () => {
+test("Mirror asks for a mirror; the staged row reads Starting… then Viewing, and stage Stop ends it", async () => {
   const view = setup(), key = deviceKey(null, "emulator-5554");
   await click(draw(view), `mirror-${key}`);
   assert.deepEqual(world.shared.get(MIRRORS).map(m => [m.machine, m.serial, m.started]), [[null, "emulator-5554", 0]]);
@@ -51,8 +51,8 @@ test("Mirror asks for a mirror; the same button reads Starting… then Stop, and
   assert.deepEqual(texts(byId(tree, `mirror-${key}`)), ["Starting…"]);
   world.shared.set(MIRRORS, [{ ...world.shared.get(MIRRORS)[0], started: 1 }]);
   tree = draw(view);
-  assert.deepEqual(texts(byId(tree, `mirror-${key}`)), ["Stop"]);
-  await click(tree, `mirror-${key}`);
+  assert.deepEqual(texts(byId(tree, `mirror-${key}`)), ["Viewing"]);
+  await click(tree, "stage-stop");
   assert.deepEqual(world.shared.get(MIRRORS), []);
   assert.equal(world.hcs.at(-1)[0], "kill");
 });
@@ -216,4 +216,146 @@ test("local iOS Simulator uses embedded Mirror button and Pop out opens Simulato
   assert.ok(byId(tree, "device-stage"));
   await click(tree, "stage-popout");
   assert.deepEqual(world.execs.at(-1).slice(0, 2), ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", "SIM-1"]]);
+});
+
+test("tab mode: no sash, no outer card border, 2-column wide layout with tall stage, and polls even when device-panel is hidden", async () => {
+  const findIn = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findIn(c, id)).find(Boolean);
+  const view = setup({ props: { tab: true } });
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  await click(draw(view), `mirror-${key}`);
+
+  // Feed a frame and trigger on_size_change with wide tab dimensions (900 x 800)
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+
+  let tree = draw(view);
+  call(tree, "device-column", "on_size_change")({ width: 900, height: 800 }, fakeCx());
+  tree = draw(view);
+
+  // No sash and no outer card border/rounding in tab mode
+  assert.equal(byId(tree, "device-sash"), null);
+  assert.equal(byId(tree, "devices-open-tab"), null);
+  assert.equal(byId(tree, "stage-open-tab"), null);
+  const card = byId(tree, "devices");
+  assert.equal(card.calls.some(([k]) => k === "rounded"), false);
+  assert.equal(card.calls.some(([k]) => k === "border_1"), false);
+
+  // Wide 2-column layout: devices-body contains stage + 260px devices-list
+  assert.ok(byId(tree, "devices-body"), "wide tab renders 2-column body");
+  assert.equal(call(tree, "devices-list", "w"), 260);
+  // Available height = Math.max(260, 800 - 150) = 650 (taller than 420px fixed cap)
+  assert.equal(call(tree, "stage-screen", "h"), 650);
+
+  // Polling stays active in tab mode even when device-panel column is hidden
+  findIn(world.layout, "device-panel").hidden = true;
+  assert.equal(view.shouldPoll(), true);
+  world.window.visible = false;
+  assert.equal(view.shouldPoll(), false);
+
+  // Panel mode does NOT poll when device-panel is hidden
+  const panelView = setup();
+  await click(draw(panelView), `mirror-${key}`);
+  findIn(world.layout, "device-panel").hidden = true;
+  assert.equal(panelView.shouldPoll(), false);
+});
+
+test("Open in Tab runs tab.new with stageKey and hides device-panel", async () => {
+  const view = setup(), key = deviceKey(null, "emulator-5554");
+  await click(draw(view), `mirror-${key}`);
+  const tree = draw(view);
+  assert.ok(byId(tree, "devices-open-tab"));
+  assert.ok(byId(tree, "stage-open-tab"));
+
+  await click(tree, "devices-open-tab");
+  assert.deepEqual(world.runs.slice(-2), [
+    ["tab.new", { name: "Devices", mod: "vscode-device", props: { tab: true, stageKey: key } }],
+    ["layout.hide", { id: "device-panel" }],
+  ]);
+
+  world.runs = [];
+  await click(tree, "stage-open-tab");
+  assert.deepEqual(world.runs.slice(-2), [
+    ["tab.new", { name: "Devices", mod: "vscode-device", props: { tab: true, stageKey: key } }],
+    ["layout.hide", { id: "device-panel" }],
+  ]);
+});
+
+test("staged device row never renders duplicate controls; non-staged mirror row switches stage on click", async () => {
+  const view = setup();
+  const emuKey = deviceKey(null, "emulator-5554");
+  const simKey = deviceKey(null, "SIM-1");
+
+  // Expand emulator row before mirroring, then start mirroring it
+  await click(draw(view), `head-${emuKey}`);
+  assert.equal(call(draw(view), `actions-${emuKey}`, "h"), 78);
+  await click(draw(view), `mirror-${emuKey}`);
+  world.shared.set(MIRRORS, [{ ...world.shared.get(MIRRORS)[0], started: 1 }]);
+
+  // Even after clicking its row or receiving FOCUS, staged row stays collapsed with no duplicate buttons
+  let tree = draw(view);
+  assert.equal(call(tree, `actions-${emuKey}`, "h"), 0);
+  assert.deepEqual(texts(byId(tree, `actions-${emuKey}`)), []);
+  assert.deepEqual(texts(byId(tree, `mirror-${emuKey}`)), ["Viewing"]);
+  await click(tree, `head-${emuKey}`);
+  world.shared.set(FOCUS, { key: emuKey, at: 123 });
+  tree = draw(view);
+  assert.equal(call(tree, `actions-${emuKey}`, "h"), 0);
+  assert.deepEqual(texts(byId(tree, `actions-${emuKey}`)), []);
+
+  // Non-staged ready device can still expand normally
+  await click(tree, `head-${simKey}`);
+  tree = draw(view);
+  assert.equal(call(tree, `actions-${simKey}`, "h"), 78);
+
+  // Start second mirror -> sim becomes staged, emu becomes background mirror with View badge
+  await click(tree, `mirror-${simKey}`);
+  world.shared.set(MIRRORS, world.shared.get(MIRRORS).map(m => ({ ...m, started: 1 })));
+  tree = draw(view);
+  assert.equal(call(tree, `actions-${simKey}`, "h"), 0);
+  assert.deepEqual(texts(byId(tree, `mirror-${simKey}`)), ["Viewing"]);
+  assert.deepEqual(texts(byId(tree, `mirror-${emuKey}`)), ["View"]);
+
+  // Clicking the background mirrored row switches the stage back to emulator
+  await click(tree, `head-${emuKey}`);
+  tree = draw(view);
+  assert.deepEqual(texts(byId(tree, `mirror-${emuKey}`)), ["Viewing"]);
+  assert.deepEqual(texts(byId(tree, `mirror-${simKey}`)), ["View"]);
+});
+
+test("double-buffered stage renders prevFrame under current frame to avoid decode flicker", async () => {
+  const view = setup();
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  await click(draw(view), `mirror-${key}`);
+
+  // Frame 1: only stage-image renders, no stage-image-prev yet
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  let tree = draw(view);
+  assert.equal(byId(tree, "stage-image-prev"), null);
+  assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+  assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
+
+  // Frame 2: stage-image-prev (f-000001.jpg) and stage-image (f-000002.jpg) are both stacked
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1065 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  tree = draw(view);
+  const prevImg = byId(tree, "stage-image-prev");
+  const curImg = byId(tree, "stage-image");
+  assert.ok(prevImg, "previous frame renders underneath");
+  assert.ok(curImg, "current frame renders on top");
+  assert.equal(prevImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+  assert.equal(curImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
+  assert.ok(prevImg.calls.some(([k]) => k === "absolute"));
+  assert.ok(curImg.calls.some(([k]) => k === "absolute"));
+
+  // Frame 3: prev advances to f-000002.jpg, current to f-000003.jpg
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1130 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  tree = draw(view);
+  assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
+  assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
 });
