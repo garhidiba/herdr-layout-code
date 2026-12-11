@@ -10,10 +10,11 @@ import { reconcileSide, sideMax, sashStart, sashDrag, workWidth } from "../side.
 
 const shipped = JSON.parse(readFileSync(new URL("../../../layouts/vscode.json", import.meta.url), "utf8"));
 // The shipped layout with the row's width and its children's state: { side, img, panel: shown, image: shown, hidden }.
-function tree({ side = 368, img = 420, panel = true, image = false, hidden = false, panelPx } = {}) {
+function tree({ side = 368, img = 420, panel = true, image = false, hidden = false, panelPx, dev = 360, device = false } = {}) {
   const t = structuredClone(shipped);
   Object.assign(find(t, "side"), { size: { px: side }, hidden });
   Object.assign(find(t, "image-panel"), { size: { px: img }, hidden: !image });
+  Object.assign(find(t, "device-panel"), { size: { px: dev }, hidden: !device });
   Object.assign(find(t, "panel"), { hidden: !panel }, panelPx ? { size: { px: panelPx } } : {});
   return t;
 }
@@ -42,7 +43,7 @@ test("showing the column widens the row by its width; hiding it gives that back"
 
 test("the sash sizes the column and the row together, the panel's width kept: the panel slides as a block", () => {
   const from = sashStart(both(788, 420), 1000);
-  assert.deepEqual(from, { x: 1000, p: 368, img: 420 });
+  assert.deepEqual(from, { x: 1000, id: "image-panel", p: 368, img: 420 });
   assert.deepEqual(sashDrag(both(788, 420), from, 900, NaN), [resize("image-panel", 520), resize("side", 888)]);
   assert.deepEqual(sashDrag(both(888, 520), from, 1120, NaN), [resize("image-panel", 300), resize("side", 668)]);
   // Then reconcile sees both changed together: nothing to fix, the panel still 368.
@@ -126,7 +127,7 @@ test("its own commands are waited for: the old layout seen again within the sett
 test("commands whose result never shows in the layout are reported, then asked again", () => {
   const show = reconcileSide(tree({ image: true }), reconcileSide(tree(), null, null, 0).seen, null, 10);
   const again = reconcileSide(tree({ image: true }), show.seen, null, 10000);
-  assert.deepEqual(again.missed, { want: { side: 788, img: 420, hidden: false }, got: { side: 368, img: 420, hidden: false } });
+  assert.deepEqual(again.missed, { want: { side: 788, img: 420, device: 360, hidden: false }, got: { side: 368, img: 420, device: 360, hidden: false } });
   assert.deepEqual(again.commands, [resize("side", 788)]);
 });
 
@@ -136,5 +137,52 @@ test("an older layout state's px on the panel turns back into filling the row", 
 
 test("a layout without the side row is left alone", () => {
   assert.deepEqual(reconcileSide({ id: "root", children: [] }, null, null, 0).commands, []);
-  assert.deepEqual(sashDrag({ id: "root", children: [] }, { x: 0, p: 0, img: 0 }, 0, NaN), []);
+  assert.deepEqual(sashDrag({ id: "root", children: [] }, { x: 0, id: "image-panel", p: 0, img: 0 }, 0, NaN), []);
+});
+
+// The Devices column (`device-panel`, vscode-device) right of the Image Viewer: one more px column in the same row.
+const devs = (o) => tree({ device: true, ...o });
+
+test("showing the Devices column widens the row by its width, beside the panel or the Image Viewer; hiding it gives that back", () => {
+  assert.deepEqual(run([tree(), devs()]).commands, [resize("side", 368 + 360)]);
+  assert.deepEqual(run([both(788, 420), devs({ side: 788, image: true })]).commands, [resize("side", 368 + 420 + 360)]);
+  assert.deepEqual(run([devs({ side: 1148, image: true }), both(1148, 420)]).commands, [resize("side", 788)]);
+  assert.deepEqual(run([devs({ side: 728 }), tree({ side: 728 })]).commands, [resize("side", 368)]);
+});
+
+test("the Devices column alone: the row hides with the others hidden and comes back at its width", () => {
+  assert.deepEqual(run([tree({ panel: false, hidden: true }), devs({ panel: false, hidden: true })]).commands,
+    [resize("side", 360), ["layout.show", { id: "side" }]]);
+  assert.deepEqual(run([devs({ side: 360, panel: false }), devs({ side: 400, panel: false })]).commands, [resize("device-panel", 400)]);
+  assert.deepEqual(run([devs({ side: 360, panel: false }), tree({ side: 360, panel: false })]).commands, [["layout.hide", { id: "side" }]]);
+});
+
+test("the sash left of the Devices column sizes it and the row, the panel and the Image Viewer kept", () => {
+  const t = devs({ side: 1148, image: true });
+  const from = sashStart(t, 1000, "device-panel");
+  assert.deepEqual(from, { x: 1000, id: "device-panel", p: 788, img: 360 });
+  assert.deepEqual(sashDrag(t, from, 900, NaN), [resize("device-panel", 460), resize("side", 1248)]);
+  const out = run([t, devs({ side: 1248, image: true, dev: 460 })]);
+  assert.deepEqual(out.commands, []);
+  assert.equal(out.seen.p, 368);
+  assert.equal(sashStart(tree(), 1000, "device-panel"), null, "a hidden column has no sash");
+});
+
+test("the outer gutter with both columns shown changes the panel alone", () => {
+  const out = run([devs({ side: 1148, image: true }), devs({ side: 1200, image: true })]);
+  assert.deepEqual(out.commands, []);
+  assert.equal(out.seen.p, 420);
+});
+
+test("past the row's widest a newly shown Devices column gives way, not the Image Viewer", () => {
+  assert.deepEqual(run([both(788, 420), devs({ side: 788, image: true })], null, 1000).commands,
+    [resize("side", 1000), resize("image-panel", 372), resize("device-panel", 260)]);
+});
+
+test("a layout without the Devices column still fits the panel and the Image Viewer", () => {
+  const t = structuredClone(shipped);
+  const side = find(t, "side");
+  side.children = side.children.filter(c => c.id !== "device-panel");
+  Object.assign(find(t, "image-panel"), { hidden: false });
+  assert.deepEqual(run([t]).commands, [resize("side", 368 + 420)]);
 });

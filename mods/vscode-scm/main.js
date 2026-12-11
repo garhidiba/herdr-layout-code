@@ -11,18 +11,19 @@ import { syncAction, syncSteps, syncError, upstreamOf, BUSY } from "./sync.js";
 import { friendlyError } from "./offline.js";
 import { ScmMenu, openScmMenu, openDiff, baseName, GIT_REQUEST } from "./menu.js";
 
-// The sash to the Image Viewer column right of this panel (vscode-tabs side.js): this card's right 4 px while the column
-// shows, half of the 8 px between the cards (the column draws the other half); no line, a col-resize pointer. A press
-// opens vscode-tabs' SideResize overlay, which slides this panel as a block while the column resizes.
+// The sash to the column right of this panel (vscode-tabs side.js: the Image Viewer's, else vscode-device's): this card's
+// right 4 px while one shows, half of the 8 px between the cards (the column draws the other half); no line, a
+// col-resize pointer. A press opens vscode-tabs' SideResize overlay, which slides this panel as a block while the column
+// resizes.
 const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findNode(c, id)).find(Boolean) ?? null;
 function imageSash(card) {
-  const column = findNode(layout(), "image-panel");
-  if (!column || column.hidden) return card;
+  const tree = layout(), column = ["image-panel", "device-panel"].find(id => findNode(tree, id)?.hidden === false);
+  if (!column) return card;
   return h_flex().size_full().min_h(0).child(card.flex_1().min_w(0))
     .child(div().id("image-sash").w(4).h_full().flex_none().cursor_col_resize()
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { sideResize: { x: e.position.x } } });
+        openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { sideResize: { x: e.position.x, column } } });
       }));
 }
 // Push and pull never wait on a prompt (no terminal here): a missing credential fails at once, a merge takes git's message.

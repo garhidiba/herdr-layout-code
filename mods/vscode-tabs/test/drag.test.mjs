@@ -35,7 +35,8 @@ test("the Image Viewer column, hidden as shipped, shares the side row with the p
   const tree = structuredClone(shipped), image = find(tree, "image-panel"), side = find(tree, "side");
   assert.equal(image.hidden, true);
   assert.equal(find(find(tree, "panel-body"), "image-panel"), null, "its own column, not a page of the panel stack");
-  assert.deepEqual(side.children.map(c => c.id), ["panel", "image-panel"], "Herdr's gutter between them trades their widths");
+  assert.deepEqual(side.children.map(c => c.id), ["panel", "image-panel", "device-panel"], "Herdr's gutter between them trades their widths");
+  assert.equal(find(tree, "device-panel").hidden, true, "the Devices column (vscode-device), hidden as shipped");
   assert.equal(find(tree, "panel").size, undefined, "the panel fills the row");
   // side.js widens the row by the column and the gap when it shows.
   Object.assign(side, { size: { px: 368 + 420 } });
@@ -122,4 +123,6 @@ test("the Image Viewer button sits at the bar's right end, left of the window bu
   assert.equal(panelButtonRect(win, shipped, shown, "explorer").x, 1400 - 10 - 2 * 31 - 28);
   assert.equal(panelButtonRect(win, shipped, ["explorer"], "image"), null);
   assert.equal(panelButtonRect(null, shipped, shown, "image"), null);
+  // With the Devices button after it, the Image Viewer button moves one slot left.
+  assert.equal(panelButtonRect(win, shipped, [...shown, "devices"], "image").x, 1400 - 10 - 31 - 28);
 });

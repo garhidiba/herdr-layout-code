@@ -10,24 +10,27 @@ import { find, dragStarted, panesRect, headersRect, paneRects, dropTarget, dropZ
 const PANEL_WIDTH = "vscode-tabs.panel-width";
 // side.js' last commands that never showed in the layout ({ at, want, got, commands }), for debugging.
 const SIDE_DEBUG = "vscode-tabs.side-debug";
-// How often the side row is reconciled besides renders (ms): often while the Image Viewer shows (its gutter pushes the
-// row), rarely otherwise.
+// How often the side row is reconciled besides renders (ms): often while the Image Viewer or Devices column shows (its
+// gutter pushes the row), rarely otherwise.
 const SIDE_TICK = { image: 100, idle: 1000 };
 // vscode-pane's { [pane]: bounds }: where each shown pane's header is, for dropping onto one pane.
 const PANE_BOUNDS = "vscode-pane.bounds";
 
-// The Image Viewer's own column, right of the side panel (layouts/vscode.json): its button shows and hides it alone.
+// The Image Viewer's and vscode-device's own columns, right of the side panel (layouts/vscode.json): each button shows and
+// hides its column alone.
 const IMAGE_COLUMN = "image-panel";
-// The side panel's pages and the Image Viewer, as the bar's buttons show them (left to right): [id, label, icon].
+const COLUMNS = { image: IMAGE_COLUMN, devices: "device-panel" };
+// The side panel's pages and the columns, as the bar's buttons show them (left to right): [id, label, icon].
 const PANELS = [
   ["explorer", "Explorer", "mods/vscode-tabs/files.svg"],
   ["changes", "Source Control", "mods/vscode-tabs/source-control.svg"],
   ["image", "Image Viewer", "mods/vscode-tabs/image.svg"],
+  ["devices", "Devices", "mods/vscode-tabs/devices.svg"],
 ];
 // The pages with a button: the shared `workspace.panels`. An empty saved list (left by an uninstalled layout) would hide
 // every panel button; treat it as unset.
 function shownPanels() {
-  const saved = shared("workspace.panels"), enabled = saved?.length ? saved : ["explorer", "changes", "image"];
+  const saved = shared("workspace.panels"), enabled = saved?.length ? saved : ["explorer", "changes", "image", "devices"];
   return PANELS.filter(([id]) => enabled.includes(id));
 }
 
@@ -121,12 +124,12 @@ class DragOverlay {
 
 // While the sash below is dragged, the time it began (0 after): vscode-viewer asks no resampled copy meanwhile.
 const SIDE_RESIZING = "vscode-tabs.side-resizing";
-// The sash between the side panel and the Image Viewer column (side.js): drawn by vscode-explorer, vscode-scm and
-// vscode-viewer, whose press opens this frameless full-window overlay (props { sideResize: { x } }) because the pointer
-// soon leaves the 8 px. Each move sizes the column and the row together (sashDrag); a release, a press or Escape ends it.
+// The sash left of the Image Viewer or the Devices column (side.js): drawn by vscode-explorer, vscode-scm, vscode-viewer
+// and vscode-device, whose press opens this frameless full-window overlay (props { sideResize: { x, column? } }, the
+// column right of the sash, the Image Viewer's by default) because the pointer soon leaves the 8 px. Each move sizes the column and the row together (sashDrag); a release, a press or Escape ends it.
 class SideResize {
   constructor(cx) {
-    this.from = sashStart(layout(), props().sideResize?.x);
+    this.from = sashStart(layout(), props().sideResize?.x, props().sideResize?.column);
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.win = null;
@@ -167,7 +170,8 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         this.sideAsked(cx);
-        await cx.sleep(find(layout(), "image-panel")?.hidden === false ? SIDE_TICK.image : SIDE_TICK.idle);
+        const tree = layout(), columnShown = Object.values(COLUMNS).some(id => find(tree, id)?.hidden === false);
+        await cx.sleep(columnShown ? SIDE_TICK.image : SIDE_TICK.idle);
       }
     });
   }
@@ -194,7 +198,7 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => movePane(ask, (ms) => cx.sleep(ms)));
   }
 
-  // The `side` row's width follows the side panel and the Image Viewer column showing or hiding (side.js).
+  // The `side` row's width follows the side panel and the columns showing or hiding (side.js).
   sideAsked(cx) {
     const kept = shared(PANEL_WIDTH), mem = Number.isFinite(kept) ? kept : null;
     const tree = layout(), r = reconcileSide(tree, this.side, mem, Date.now(), sideMax(tree, this.work));
@@ -277,15 +281,15 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // Icon-only, as VS Code's Activity Bar: the label is the tooltip; the shown view gets the foreground color and an accent underline.
-    const imageColumn = find(root, IMAGE_COLUMN);
     const panelButton = (id, label, icon) => {
-      const on = id === "image" ? Boolean(imageColumn && !imageColumn.hidden) : panel && !panel.hidden && body?.active === id;
+      const column = COLUMNS[id] && find(root, COLUMNS[id]);
+      const on = COLUMNS[id] ? Boolean(column && !column.hidden) : panel && !panel.hidden && body?.active === id;
       return div().id(`panel-${id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6)
         .border_b(2).border_color(on ? t.accent : t.chrome).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .tooltip(label).accessibility_label(label)
         .on_click((_e, cx) => {
-          if (id === "image") run(on ? "layout.hide" : "layout.show", { id: IMAGE_COLUMN });
+          if (COLUMNS[id]) run(on ? "layout.hide" : "layout.show", { id: COLUMNS[id] });
           else if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
           this.sideAsked(cx); // the row's width at once, when the layout already shows the change

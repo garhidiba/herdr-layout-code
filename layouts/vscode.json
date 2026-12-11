@@ -111,6 +111,17 @@
               },
               "edge": "bottom",
               "align": "end"
+            },
+            {
+              "id": "device-watch",
+              "content": {
+                "mod": "vscode-device",
+                "props": {
+                  "watch": true
+                }
+              },
+              "edge": "bottom",
+              "align": "start"
             }
           ],
           "children": [
@@ -196,6 +207,19 @@
                     "props": {
                       "imagePanel": true
                     }
+                  }
+                },
+                {
+                  "id": "device-panel",
+                  "type": "block",
+                  "hidden": true,
+                  "size": {
+                    "px": 360
+                  },
+                  "min": 260,
+                  "max": 900,
+                  "content": {
+                    "mod": "vscode-device"
                   }
                 }
               ]

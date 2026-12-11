@@ -426,15 +426,18 @@ export class ImagePanel {
       .when(Boolean(status), el => el.child(div().absolute().left(0).right(0).bottom(0).h(22).px(10).bg(t.background).opacity(0.94).flex().items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim).truncate().child(status)));
     if (this.modal) return card;
     // The column: the left half of the sash to the side panel while that shows (vscode-tabs side.js; the panel draws the
-    // right 4 px), then the card.
-    const panel = findNode(layout(), PANEL);
+    // right 4 px), the card, then the right half of the sash to vscode-device's column while that shows (it resizes that
+    // column).
+    const tree = layout(), panel = findNode(tree, PANEL), devices = findNode(tree, "device-panel");
+    const sash = (id, column) => div().id(id).w(4).h_full().flex_none().cursor_col_resize()
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { sideResize: { x: e.position.x, column } } });
+      });
     return h_flex().id("image-column").size_full().min_h(0).on_size_change((_s, cx) => this.saveWidth(cx))
-      .when(Boolean(panel && !panel.hidden), el => el.child(div().id("image-sash").w(4).h_full().flex_none().cursor_col_resize()
-        .on_mouse_down("left", (e, cx) => {
-          cx.stop_propagation();
-          openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1, props: { sideResize: { x: e.position.x } } });
-        })))
-      .child(card);
+      .when(Boolean(panel && !panel.hidden), el => el.child(sash("image-sash", "image-panel")))
+      .child(card)
+      .when(Boolean(devices && !devices.hidden), el => el.child(sash("device-sash", "device-panel")));
   }
 }
 
