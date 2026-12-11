@@ -473,3 +473,93 @@ test("vertical emulator icon rail: 10 Android actions, iOS filter (Screenshot & 
     assert.equal(byId(iosRail, id), null, `iOS rail omits ${id}`);
   }
 });
+
+test("multi-mirror tabs: 28px serial-tagged tabs with status dot and Stop x, single Pop out, no duplicate title header", async () => {
+  const remoteEmu = { platform: "android", serial: "emulator-5556", state: "device", model: "sdk gphone64 arm64", emulator: true };
+  const view = setup({ machines: [{ name: "orangepi", devices: [remoteEmu] }] });
+  const emuKey = deviceKey(null, "emulator-5554");
+  const simKey = deviceKey(null, "SIM-1");
+  const remKey = deviceKey("orangepi", "emulator-5556");
+
+  // Single mirror shows single-device header and no multi-tab bar
+  await click(draw(view), `mirror-${emuKey}`);
+  let tree = draw(view);
+  assert.ok(byId(tree, "stage-header"), "single mirror renders stage-header");
+  assert.equal(byId(tree, `stage-tab-${emuKey}`), null);
+
+  // Add second (iOS) and third (remote Android) mirrors
+  await click(tree, `mirror-${simKey}`);
+  world.shared.set(MIRRORS, [
+    ...world.shared.get(MIRRORS),
+    { machine: "orangepi", serial: "emulator-5556", platform: "android", title: "sdk gphone64 arm64 (orangepi)", started: 1, tries: 0 },
+  ]);
+  tree = draw(view);
+
+  // Duplicate single-device title header disappears; tab bar hosts Pop out on the right
+  assert.equal(byId(tree, "stage-header"), null, "no duplicate single-device header when 2+ mirrors");
+  assert.ok(byId(tree, "stage-tabs-bar"), "multi-mirror tab bar acts as header");
+  assert.ok(byId(byId(tree, "stage-tabs-bar"), "stage-popout"), "Pop out sits on the right of the tab bar");
+
+  // Tab geometry & labels
+  const emuTab = byId(tree, `stage-tab-${emuKey}`);
+  const simTab = byId(tree, `stage-tab-${simKey}`);
+  const remTab = byId(tree, `stage-tab-${remKey}`);
+  assert.equal(call(tree, `stage-tab-${emuKey}`, "h"), 28);
+  assert.equal(call(tree, `stage-tab-${emuKey}`, "px"), 10);
+  assert.equal(call(tree, `stage-tab-${emuKey}`, "text_size"), 12);
+  assert.equal(call(tree, `stage-tab-${emuKey}`, "gap"), 6);
+  assert.equal(call(tree, `stage-tab-${emuKey}`, "rounded"), 6);
+
+  assert.ok(texts(emuTab).includes("Pixel 8 · 5554"), `emulator serial shortened: ${texts(emuTab)}`);
+  assert.ok(texts(simTab).includes("iPhone 15 · SIM-1"), `plain serial kept: ${texts(simTab)}`);
+  assert.ok(texts(remTab).includes("sdk gphone64 arm64 · 5556 · orangepi"), `remote includes machine: ${texts(remTab)}`);
+
+  assert.ok(byId(emuTab, `stage-tab-dot-${emuKey}`), "status dot on left of tab");
+  assert.ok(byId(emuTab, `stage-tab-stop-${emuKey}`), "Stop x button on right of tab");
+
+  // Clicking Stop x stops only that mirror and propagates no tab switch
+  let stopped = false;
+  const cx = fakeCx();
+  cx.stop_propagation = () => { stopped = true; };
+  call(tree, `stage-tab-stop-${remKey}`, "on_click")({}, cx);
+  await cx.idle();
+  assert.equal(stopped, true, "Stop x stops click propagation");
+  assert.deepEqual(world.shared.get(MIRRORS).map(m => m.serial), ["emulator-5554", "SIM-1"]);
+});
+
+test("collapsible device list toggle hides devices-list and gives its width back to stageFit", async () => {
+  const view = setup({ props: { tab: true } });
+  const emuKey = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+
+  // Without a stage, list is always shown
+  let tree = draw(view);
+  assert.ok(byId(tree, "devices-list"));
+
+  // Start mirror with landscape frame so maxWidth (not maxHeight) constrains stage-screen
+  await click(tree, `mirror-${emuKey}`);
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 2400, deviceHeight: 1080, at: 1000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  call(draw(view), "device-column", "on_size_change")({ width: 900, height: 800 }, fakeCx());
+
+  tree = draw(view);
+  assert.ok(byId(tree, "devices-toggle-list"));
+  assert.equal(call(tree, "devices-toggle-list", "tooltip"), "Hide device list");
+  assert.ok(byId(tree, "devices-list"));
+  const widthWithList = call(tree, "stage-screen", "w");
+
+  // Collapse list -> devices-list hidden, tooltip flips, stage grows by ~260px
+  await click(tree, "devices-toggle-list");
+  tree = draw(view);
+  assert.equal(call(tree, "devices-toggle-list", "tooltip"), "Show device list");
+  assert.equal(byId(tree, "devices-list"), null);
+  const widthWithoutList = call(tree, "stage-screen", "w");
+  assert.ok(widthWithoutList >= widthWithList + 200, `expected stage to reclaim sidebar width (${widthWithList} -> ${widthWithoutList})`);
+
+  // Expand list again
+  await click(tree, "devices-toggle-list");
+  tree = draw(view);
+  assert.ok(byId(tree, "devices-list"));
+  assert.equal(call(tree, "stage-screen", "w"), widthWithList);
+});

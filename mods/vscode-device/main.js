@@ -35,6 +35,14 @@ const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => find
 const activeMachine = () => spaces().find(s => s.active)?.machine ?? null;
 const isNodeShown = (tree, id) => { const n = findNode(tree, id); return Boolean(n && !n.hidden); };
 const columnShown = () => isNodeShown(layout(), COLUMN);
+const shortSerial = (serial) => /^emulator-(\d+)$/.exec(String(serial ?? ""))?.[1] ?? String(serial ?? "");
+function stageTabLabel(item, state) {
+  const dev = (state?.machines ?? []).find(x => x.name === item.machine)?.devices?.find(x => x.serial === item.serial);
+  const name = dev ? deviceName(dev) : String(item.title ?? item.serial).replace(/\s+\([^)]*\)$/, "");
+  const tag = shortSerial(item.serial);
+  const base = name === item.serial || name === tag ? name : `${name} · ${tag}`;
+  return item.machine ? `${base} · ${item.machine}` : base;
+}
 
 // The floating copy: the background pass, the mod commands, the cleanup.
 class Watch {
@@ -71,6 +79,7 @@ export default class Devices extends View {
     this.open = null;                  // device key whose row actions show
     this.stageKey = p.stageKey ?? null; // device key currently shown in the Embedded Screen Stage
     this.zoomed = false;               // 1x <-> 1.5x stage zoom toggle
+    this.listOpen = true;              // collapsible device list while a stage is active
     this.width = null;
     this.height = null;
     this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
@@ -134,8 +143,9 @@ export default class Devices extends View {
 
   stageFit(meta = null) {
     const wide = this.isTab && (this.width ?? 0) >= 680;
-    const maxW = wide ? Math.max(220, (this.width ?? 900) - 260 - 32 - RAIL_W) : Math.max(180, (this.width ?? 360) - 24 - RAIL_W);
-    const maxH = wide
+    const listSide = wide && this.listOpen ? 260 : 0;
+    const maxW = wide ? Math.max(220, (this.width ?? 900) - listSide - 32 - RAIL_W) : Math.max(180, (this.width ?? 360) - 24 - RAIL_W);
+    const maxH = wide || !this.listOpen
       ? Math.max(260, (this.height ?? 600) - 150)
       : (this.height ? Math.max(220, Math.min(480, Math.round((this.height - 150) * 0.65))) : 420);
     const fit = fitStageSize({ deviceWidth: meta?.deviceWidth, deviceHeight: meta?.deviceHeight, maxWidth: maxW, maxHeight: maxH });
@@ -305,16 +315,41 @@ export default class Devices extends View {
         .bg(live ? (t.ansi2 ?? "#73c991") : t.accent)
         .when(!live && !this.reduce, el => el.loop("opacity", { from: 0.35, to: 1, period: 1000 }));
 
-      const tabs = mirrors.length > 1
-        ? h_flex().gap(4).px(10).pb(6).flex_wrap().children(mirrors.map(item => {
-          const ik = deviceKey(item.machine, item.serial);
-          const sel = ik === key;
-          return div().id(`stage-tab-${ik}`).h(20).px(7).flex().items_center().rounded(4).text_size(11)
-            .bg(sel ? t.selected : t.background).text_color(sel ? t.foreground : t.muted)
-            .border_1().border_color(sel ? t.accent : t.border)
-            .when(!sel, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.stageKey = ik; cx.notify(); }))
-            .child(item.title ?? item.serial);
-        }))
+      const popoutBtn = ghost("stage-popout", "Pop out", (cx) => this.popOut(m, cx),
+        { busy: busy("popout"), tip: android ? "Open in a separate scrcpy window" : "Open in the Simulator app" });
+
+      const stopOne = (item, ik, cx) => {
+        this.frames.delete(ik);
+        if (this.stageKey === ik) this.stageKey = null;
+        stopMirror({ shared, setShared, hc }, item.machine, item.serial);
+        cx.notify();
+      };
+
+      const multiHeader = mirrors.length > 1
+        ? h_flex().id("stage-tabs-bar").flex_none().px(10).py(6).gap(6).items_center()
+          .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().children(mirrors.map(item => {
+            const ik = deviceKey(item.machine, item.serial);
+            const sel = ik === key;
+            const itemLive = Boolean(this.frames.get(ik)?.frame || item.started);
+            const tabDot = div().id(`stage-tab-dot-${ik}`).size(6).rounded(3).flex_none()
+              .bg(itemLive ? (t.ansi2 ?? "#73c991") : t.accent)
+              .when(!itemLive && !this.reduce, el => el.loop("opacity", { from: 0.35, to: 1, period: 1000 }));
+            const tabStop = div().id(`stage-tab-stop-${ik}`).size(16).flex().flex_none().items_center().justify_center()
+              .rounded(4).text_size(12).text_color(t.dim).cursor_pointer()
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("Stop mirroring").accessibility_label("Stop mirroring")
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); stopOne(item, ik, cx); })
+              .child("×");
+            return h_flex().id(`stage-tab-${ik}`).h(28).px(10).gap(6).items_center().rounded(6).text_size(12)
+              .bg(sel ? t.selected : t.background).text_color(sel ? t.foreground : t.muted)
+              .border_1().border_color(sel ? t.accent : t.border)
+              .when(!sel, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.stageKey = ik; cx.notify(); }))
+              .child(tabDot)
+              .child(div().truncate().max_w(220).child(stageTabLabel(item, state)))
+              .child(tabStop);
+          })))
+          .child(popoutBtn)
         : null;
 
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
@@ -384,22 +419,20 @@ export default class Devices extends View {
           .child(Input.new(this.stageLink).h_full().w_full().text_size(12).text_color(t.foreground)))
         .child(ghost("stage-link-open", "Open", (cx) => { const url = this.stageLink.value().trim(); if (url) runAct("link", linkCommand(dObj, url))(cx); }, { busy: busy("link") }));
 
+      const showList = this.listOpen;
+      const twoColStage = wide && showList;
       return v_flex().id("device-stage").bg(t.raised).border_color(t.border)
-        .when(wide, el => el.flex_1().min_w(0).h_full().min_h(0).border_r(1))
-        .when(!wide, el => el.flex_none().border_b(1))
-        .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
+        .when(wide || !showList, el => el.flex_1().min_w(0).h_full().min_h(0))
+        .when(twoColStage, el => el.border_r(1))
+        .when(!wide && showList, el => el.flex_none().border_b(1))
+        .when(Boolean(multiHeader), el => el.child(multiHeader))
+        .when(!multiHeader, el => el.child(h_flex().id("stage-header").h(32).flex_none().px(10).gap(6).items_center()
           .child(dot)
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(m.title ?? deviceName(dObj)))
-          .child(ghost("stage-popout", "Pop out", (cx) => this.popOut(m, cx), { busy: busy("popout"), tip: android ? "Open in a separate scrcpy window" : "Open in the Simulator app" }))
-          .child(ghost("stage-stop", "Stop", (cx) => {
-            this.frames.delete(key);
-            if (this.stageKey === key) this.stageKey = null;
-            stopMirror({ shared, setShared, hc }, m.machine, m.serial);
-            cx.notify();
-          }, { tip: "Stop mirroring" })))
-        .when(Boolean(tabs), el => el.child(tabs))
+          .child(popoutBtn)
+          .child(ghost("stage-stop", "Stop", (cx) => stopOne(m, key, cx), { tip: "Stop mirroring" }))))
         .child(h_flex().px(10).pb(8).gap(8).justify_center().items_center()
-          .when(wide, el => el.flex_1().min_h(0))
+          .when(wide || !showList, el => el.flex_1().min_h(0))
           .child(screenBox)
           .child(stageRail))
         .child(stageControls);
@@ -512,7 +545,8 @@ export default class Devices extends View {
       .when(this.scope !== value, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.scope = value; cx.notify(); }))
       .child(label);
     const stage = renderStage();
-    const twoCol = wide && Boolean(stage);
+    const showList = !stage || this.listOpen;
+    const twoCol = wide && Boolean(stage) && showList;
     const listEl = v_flex().id("devices-list").min_h(0).pt(6).overflow_y_scrollbar()
       .when(twoCol, el => el.w(260).flex_none().h_full())
       .when(!twoCol, el => el.flex_1())
@@ -527,11 +561,14 @@ export default class Devices extends View {
         .when(count > 0, el => el.child(div().px(6).rounded(8).bg(t.raised).text_size(11).text_color(t.muted).child(String(count))))
         .child(div().flex_1())
         .when(!isTab, el => el.child(ghost("devices-open-tab", "Open in Tab", () => this.openInTab(), { tip: "Open Devices in a main tab" })))
+        .when(Boolean(stage), el => el.child(ghost("devices-toggle-list", this.listOpen ? "Hide list" : "Show list",
+          (cx) => { this.listOpen = !this.listOpen; cx.notify(); },
+          { tip: this.listOpen ? "Hide device list" : "Show device list" })))
         .child(h_flex().p(2).gap(2).rounded(6).border_1().border_color(t.border).child(segment("active", active ? active : "This computer")).child(segment("all", "All")))
         .child(div().id("devices-refresh").size(24).flex().items_center().justify_center().rounded(5).text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Look again").on_click(() => setShared(KICK, Date.now())).child("↻")))
       .when(twoCol, el => el.child(h_flex().id("devices-body").flex_1().min_h(0).child(stage).child(listEl)))
-      .when(!twoCol, el => el.when(Boolean(stage), s => s.child(stage)).child(listEl));
+      .when(!twoCol, el => el.when(Boolean(stage), s => s.child(stage)).when(showList, s => s.child(listEl)));
 
     const left = !isTab && ["panel", "image-panel"].some(id => isNodeShown(tree, id));
     return h_flex().id("device-column").size_full().min_h(0)
