@@ -405,10 +405,12 @@ export default class Devices extends View {
         .when(!live, el => el.child(div().text_size(12).text_color(t.dim)
           .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
           .child("Starting screen…")))
-        .when(android, el => el.child(div().id("stage-hit").absolute().left(0).top(0).size_full().cursor_pointer()
+        .when(android, el => el.child(div().id("stage-hit").absolute().left(0).top(0).w(fit.width).h(fit.height).bg("#00000001").cursor_pointer()
           .on_mouse_down("left", (e, cx) => {
             cx.stop_propagation();
             const pt = this.pointerToDevice(e, dw, dh, fit);
+            const dbg = JSON.stringify({ pos: e?.position ?? null, local: e?.local_position ?? null, bounds: e?.bounds ?? null, pt, dw, dh, fit, ctrlReady: Boolean(meta?.ctrlReady), at: Date.now() });
+            cx.spawn(() => fs.writeFile(`${appHome()}/mods/vscode-device/.frames/${dirKey}/touch-debug.json`, dbg).catch(() => {}));
             if (!pt) return;
             const b = e?.bounds ?? this.screenBounds;
             const lp = e?.local_position ?? (e?.position && b ? { x: e.position.x - b.x, y: e.position.y - b.y } : { x: 0, y: 0 });
