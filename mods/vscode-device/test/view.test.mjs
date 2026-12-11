@@ -266,16 +266,9 @@ test("Open in Tab runs tab.new with stageKey and hides device-panel", async () =
   await click(draw(view), `mirror-${key}`);
   const tree = draw(view);
   assert.ok(byId(tree, "devices-open-tab"));
-  assert.ok(byId(tree, "stage-open-tab"));
+  assert.equal(byId(tree, "stage-open-tab"), null);
 
   await click(tree, "devices-open-tab");
-  assert.deepEqual(world.runs.slice(-2), [
-    ["tab.new", { name: "Devices", mod: "vscode-device", props: { tab: true, stageKey: key } }],
-    ["layout.hide", { id: "device-panel" }],
-  ]);
-
-  world.runs = [];
-  await click(tree, "stage-open-tab");
   assert.deepEqual(world.runs.slice(-2), [
     ["tab.new", { name: "Devices", mod: "vscode-device", props: { tab: true, stageKey: key } }],
     ["layout.hide", { id: "device-panel" }],

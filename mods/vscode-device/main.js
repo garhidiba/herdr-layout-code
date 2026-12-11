@@ -338,7 +338,6 @@ export default class Devices extends View {
         .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
           .child(dot)
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(m.title ?? deviceName(dObj)))
-          .when(!isTab, el => el.child(ghost("stage-open-tab", "Open in Tab", () => this.openInTab(), { tip: "Open Devices in a main tab" })))
           .child(ghost("stage-popout", "Pop out", (cx) => this.popOut(m, cx), { busy: busy("popout"), tip: android ? "Open in a separate scrcpy window" : "Open in the Simulator app" }))
           .child(ghost("stage-stop", "Stop", (cx) => {
             this.frames.delete(key);
