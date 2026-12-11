@@ -1,0 +1,87 @@
+// node --test mods/vscode-device/test/frames.test.mjs — JPEG stream framing, SOF dimension parsing, wm size / scrcpy
+// version parsing, and rolling frame retention.
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createJpegSplitter,
+  parseJpegSize,
+  parseWmSize,
+  parseScrcpyVersion,
+  frameName,
+  frameDirKey,
+  pruneOldFrames,
+} from "../frames.js";
+
+const makeJpeg = (payload = [0x01, 0x02, 0x03]) => Uint8Array.from([0xff, 0xd8, ...payload, 0xff, 0xd9]);
+
+function makeSofJpeg(marker, width, height) {
+  // Minimal JPEG: SOI + APP0 (4 bytes) + SOFn (precision 8, height BE16, width BE16, 1 component) + EOI
+  return Uint8Array.from([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+    0xff, marker, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]);
+}
+
+test("createJpegSplitter extracts complete frames across arbitrary chunk splits and skips leading junk", () => {
+  const frames = [];
+  const push = createJpegSplitter((f) => frames.push(Array.from(f)));
+  const f1 = makeJpeg([0x11, 0xff, 0x00, 0x22]);
+  const f2 = makeJpeg([0x33, 0x44]);
+  const stream = Uint8Array.from([0x00, 0xaa, ...f1, 0xbb, ...f2]);
+
+  // Feed 1 byte at a time so SOI (FF D8) and EOI (FF D9) are always split across chunks.
+  for (let i = 0; i < stream.length; i++) {
+    push(stream.subarray(i, i + 1));
+  }
+  assert.deepEqual(frames, [Array.from(f1), Array.from(f2)]);
+});
+
+test("createJpegSplitter handles multiple frames inside a single chunk", () => {
+  const frames = [];
+  const push = createJpegSplitter((f) => frames.push(f.length));
+  const f1 = makeJpeg([0xaa]);
+  const f2 = makeJpeg([0xbb, 0xcc]);
+  const combined = new Uint8Array(f1.length + f2.length);
+  combined.set(f1, 0);
+  combined.set(f2, f1.length);
+  push(combined);
+  assert.deepEqual(frames, [f1.length, f2.length]);
+});
+
+test("parseJpegSize extracts width and height from SOF0 and SOF2 markers", () => {
+  assert.deepEqual(parseJpegSize(makeSofJpeg(0xc0, 1179, 2556)), { width: 1179, height: 2556 });
+  assert.deepEqual(parseJpegSize(makeSofJpeg(0xc2, 720, 1600)), { width: 720, height: 1600 });
+  assert.equal(parseJpegSize(Uint8Array.from([0x00, 0x01, 0x02])), null);
+  assert.equal(parseJpegSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])), null);
+});
+
+test("parseWmSize prefers Override size over Physical size", () => {
+  assert.deepEqual(parseWmSize("Physical size: 1080x2400\n"), { width: 1080, height: 2400 });
+  assert.deepEqual(
+    parseWmSize("Physical size: 1080x2400\nOverride size: 720x1600\n"),
+    { width: 720, height: 1600 },
+  );
+  assert.equal(parseWmSize(""), null);
+});
+
+test("parseScrcpyVersion reads version token from scrcpy --version output", () => {
+  assert.equal(parseScrcpyVersion("scrcpy 4.1 <https://github.com/Genymobile/scrcpy>\n\nDependencies:\n"), "4.1");
+  assert.equal(parseScrcpyVersion("scrcpy 2.7.1\n"), "2.7.1");
+  assert.equal(parseScrcpyVersion("unknown output"), null);
+});
+
+test("frameName, frameDirKey, and pruneOldFrames keep the newest N frames", () => {
+  assert.equal(frameName(1), "f-000001.jpg");
+  assert.equal(frameName(123456), "f-123456.jpg");
+  assert.match(frameDirKey(null, "emulator-5554"), /^[0-9a-f]{8}$/);
+  assert.notEqual(frameDirKey(null, "emulator-5554"), frameDirKey("orangepi", "emulator-5554"));
+
+  const files = ["f-000005.jpg", "f-000001.jpg", "meta.json", "f-000003.jpg", "f-000004.jpg", "f-000002.jpg"];
+  assert.deepEqual(pruneOldFrames(files, 3), ["f-000001.jpg", "f-000002.jpg"]);
+  assert.deepEqual(pruneOldFrames(["f-000001.jpg", "f-000002.jpg"], 3), []);
+});
