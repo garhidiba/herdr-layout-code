@@ -504,6 +504,11 @@ export default class Settings extends View {
       .child(this.section(t, "Image Viewer"))
       .child(this.row(t, "Image Viewer", "Scope", "Per Space: each space keeps its own image, fit, zoom and position. Global: one image and view for every space (a remote space's image still loads from its machine). Whether the column shows is one for all either way.",
         this.segmented(t, "imageViewer.scope", [["space", "Per Space"], ["global", "Global"]])))
+      .child(this.section(t, "Devices"))
+      .child(this.row(t, "Devices", "Auto Open", "Show the Devices column when an emulator, a simulator or a device appears on the active space's machine. Once you close the column, the devices it showed don't open it again.",
+        this.toggle(t, "device.autoOpen", "Auto Open")))
+      .child(this.row(t, "Devices", "Auto Mirror", "Open a new Android device's screen in a scrcpy window as soon as it appears (needs scrcpy on this computer).",
+        this.toggle(t, "device.autoMirror", "Auto Mirror")))
       .child(this.section(t, "Spaces"))
       .child(this.row(t, "Spaces", "Machine Order", "The order of the machine headers in the Spaces list, below This computer: drag a header there to move it. Machines not listed follow by name.",
         h_flex().gap(10).items_center()

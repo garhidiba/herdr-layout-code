@@ -23,6 +23,8 @@ export const DEFAULTS = {
   "explorer.autoReveal": true,        // the Explorer reveals and highlights the active editor's file (vscode-explorer)
   "workbench.editor.preloadEditor": true, // each local space keeps an editor started off screen, so a file opens at once (vscode-explorer warm.js)
   "imageViewer.scope": "space",       // "space": each space keeps its own image and view | "global": one for all (vscode-viewer image.js)
+  "device.autoOpen": true,            // a newly booted emulator / simulator or a plugged-in device shows the Devices column (vscode-device)
+  "device.autoMirror": false,         // ...and opens its scrcpy mirror (Android) at once (vscode-device)
   "spaces.machineOrder": [],          // machine names whose headers come first in the Spaces list, in this order (vscode-spaces order.js)
   "statusBar.usageRefreshMinutes": 5, // 1-60, minutes between Claude / Codex / Antigravity usage refreshes (vscode-status)
   "statusBar.usage.claude.session": true,

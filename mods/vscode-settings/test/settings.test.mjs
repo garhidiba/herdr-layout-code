@@ -253,6 +253,13 @@ test("the image viewer's scope is per space by default; only space or global is 
   assert.equal(JSON.parse(serialize(withSetting({}, "imageViewer.scope", "global")))["imageViewer.scope"], "global");
 });
 
+test("the Devices column opens itself by default and mirrors only when asked", () => {
+  assert.equal(normalize(parse(null))["device.autoOpen"], true);
+  assert.equal(normalize(parse(null))["device.autoMirror"], false);
+  assert.equal(normalize({ "device.autoOpen": "yes" })["device.autoOpen"], true);
+  assert.equal(JSON.parse(serialize(withSetting({}, "device.autoMirror", true)))["device.autoMirror"], true);
+});
+
 test("the Spaces machine order is a list of names, empty (by name) by default", () => {
   assert.deepEqual(normalize(parse(null))["spaces.machineOrder"], []);
   assert.deepEqual(normalize({ "spaces.machineOrder": ["win-amd64", 3, "", "win-amd64", "vps"] })["spaces.machineOrder"], ["win-amd64", "vps"]);
