@@ -19,6 +19,8 @@ const ICON = "mods/vscode-device/device.svg", CHEVRON = { open: "mods/vscode-dev
 const IMAGE_OPEN = "vscode-viewer.image-open";
 // The row's actions, open under it (px): the keys row, the link row, padding.
 const ACTIONS_H = 78;
+// Android's six action buttons wrap onto a second line below this column width (px); the card grows by one line.
+const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
 const findNode = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findNode(c, id)).find(Boolean) ?? null;
 const activeMachine = () => spaces().find(s => s.active)?.machine ?? null;
 const columnShown = () => findNode(layout(), COLUMN)?.hidden === false;
@@ -54,7 +56,10 @@ export default class Devices extends View {
     this.open = null;     // the device key whose actions show
     this.busy = new Set(); // "<key> <action>" running
     this.scope = "active"; // "active": the active space's machine | "all": every machine
-    this.links = new Map(); // device key → its deep link InputState
+    // The open row's deep link field: one InputState (Herdr refuses creating one during render), aimed at the open device.
+    this.linkTo = null; // (url, cx) => void for the open row
+    this.link = InputState.new({ placeholder: "Deep link or URL (myapp://path)" });
+    this.link.on("submit", (_e, cx) => { const url = this.link.value().trim(); if (url) this.linkTo?.(url, cx); });
     this.focusAt = shared(FOCUS)?.at ?? null;
     this.reduce = false;
     if (checking()) return;
@@ -144,11 +149,7 @@ export default class Devices extends View {
             }))
           .when(!wanted && !reach.ok, el => el.text_color(t.dim).border_1().border_color(t.border).tooltip(reach.why))
           .child(wanted ? (wanted.started ? "Stop" : "Starting…") : "Mirror");
-      if (open && !this.links.has(key)) {
-        const input = InputState.new({ placeholder: android ? "Deep link (myapp://path)" : "URL to open (myapp://path)" });
-        input.on("submit", (_e, cx) => { const url = input.value().trim(); if (url) runAct("link", linkCommand(d, url))(cx); });
-        this.links.set(key, input);
-      }
+      if (open) this.linkTo = (url, cx) => runAct("link", linkCommand(d, url))(cx);
       const space = spaces().some(s => (s.machine ?? null) === machine);
       const actions = h_flex().gap(4).flex_wrap()
         .when(android, el => el.child(ghost(`home-${key}`, "Home", runAct("home", keyCommand(d.serial, "home")), { busy: busy("home") }))
@@ -158,7 +159,8 @@ export default class Devices extends View {
         .child(ghost(`shot-${key}`, "Screenshot", (cx) => this.screenshot(key, d, machine, cx), { busy: busy("shot"), tip: "Save a PNG and show it in the Image Viewer" }))
         .child(ghost(`log-${key}`, android ? "Logcat" : "Log", () => this.log(d, machine),
           { disabled: !space, tip: space ? "Follow its log in a new tab" : `Open a space on ${machine} first` }));
-      const link = this.links.get(key);
+      const link = open ? this.link : null;
+      const actionsH = ACTIONS_H + (android && (this.width ?? Infinity) < ACTIONS_WRAP ? ACTIONS_LINE : 0);
       const linkRow = h_flex().h(26).gap(6).items_center()
         .child(div().id(`link-field-${key}`).flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(5).bg(t.background).border_1().border_color(t.border)
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).when(Boolean(link), el => el.child(Input.new(link).h_full().w_full().text_size(12).text_color(t.foreground))))
@@ -174,7 +176,7 @@ export default class Devices extends View {
             .child(div().truncate().text_size(13).text_color(ready ? t.foreground : t.muted).child(deviceName(d)))
             .child(div().truncate().text_size(11.5).text_color(note ? t.blocked ?? t.dim : t.dim).child(note ?? `${deviceKind(d)} · ${d.serial}`)))
           .when(Boolean(mirrorButton), el => el.child(div().id(`stop-${key}`).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(mirrorButton))))
-        .child(motion(v_flex().id(`actions-${key}`).px(10).gap(6).overflow_hidden().h(open ? ACTIONS_H : 0).opacity(open ? 1 : 0), "height", 180)
+        .child(motion(v_flex().id(`actions-${key}`).px(10).gap(6).overflow_hidden().h(open ? actionsH : 0).opacity(open ? 1 : 0), "height", 180)
           .when(open, el => el.pt(2).child(actions).child(linkRow)));
     };
 
@@ -212,6 +214,7 @@ export default class Devices extends View {
     // vscode-tabs side.js): dragging it resizes this column.
     const left = ["panel", "image-panel"].some(id => findNode(tree, id)?.hidden === false);
     return h_flex().id("device-column").size_full().min_h(0)
+      .on_size_change((s, cx) => { if (Math.abs((this.width ?? 0) - s.width) >= 1) { this.width = s.width; cx.notify(); } })
       .when(left, el => el.child(div().id("device-sash").w(4).h_full().flex_none().cursor_col_resize()
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
