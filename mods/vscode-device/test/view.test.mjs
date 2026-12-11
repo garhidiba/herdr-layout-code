@@ -429,7 +429,7 @@ test("vertical emulator icon rail: 10 Android actions, iOS filter (Screenshot & 
   let tree = draw(view);
   const rail = byId(tree, "stage-rail");
   assert.ok(rail);
-  assert.equal(call(tree, "stage-rail", "w"), 34);
+  assert.equal(call(tree, "stage-rail", "w"), 44);
   const androidIds = [
     "stage-rail-power", "stage-rail-vol-up", "stage-rail-vol-down",
     "stage-rail-shot", "stage-rail-zoom",

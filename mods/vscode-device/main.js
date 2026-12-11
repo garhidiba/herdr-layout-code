@@ -21,7 +21,7 @@ import { keyCommand, rotateCommand, screenshotCommand, shotName, linkCommand, lo
 
 const ICON = "mods/vscode-device/device.svg", CHEVRON = { open: "mods/vscode-device/chevron-down.svg", closed: "mods/vscode-device/chevron.svg" };
 const RAIL_ICON = (name) => `mods/vscode-device/icons/${name}.svg`;
-const RAIL_W = 42; // 34px vertical icon rail + 8px gap beside stage-screen
+const RAIL_W = 52; // 44px vertical icon rail + 8px gap beside stage-screen
 // vscode-viewer's image.js IMAGE_OPEN: { file, on, at } shows that picture in the Image Viewer column.
 const IMAGE_OPEN = "vscode-viewer.image-open";
 // The row's actions, open under it (px): the keys row, the link row, padding.
@@ -388,15 +388,15 @@ export default class Devices extends View {
           .child("Starting screen…")));
 
       const railBtn = (id, iconName, tip, onClick, { isBusy = false, active = false } = {}) =>
-        div().id(id).size(28).flex().flex_none().items_center().justify_center().rounded(6)
+        div().id(id).size(36).flex().flex_none().items_center().justify_center().rounded(7)
           .text_color(active ? t.foreground : t.muted)
           .when(active, el => el.bg(t.selected).border_1().border_color(t.accent))
           .when(!isBusy, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => onClick(cx)))
           .when(isBusy && !this.reduce, el => el.loop("opacity", { from: 0.45, to: 1, period: 900 }))
           .tooltip(tip).accessibility_label(tip)
-          .child(svg(RAIL_ICON(iconName)).size(16));
+          .child(svg(RAIL_ICON(iconName)).size(20));
 
-      const stageRail = v_flex().id("stage-rail").w(34).flex_none().py(4).gap(2).items_center().rounded(8).bg(t.background).border_1().border_color(t.border)
+      const stageRail = v_flex().id("stage-rail").w(44).flex_none().py(6).gap(4).items_center().rounded(10).bg(t.background).border_1().border_color(t.border)
         .when(android, el => el
           .child(railBtn("stage-rail-power", "power", "Power", runAct("power", keyCommand(m.serial, "power")), { isBusy: busy("power") }))
           .child(railBtn("stage-rail-vol-up", "vol-up", "Volume Up", runAct("vol-up", keyCommand(m.serial, "vol-up")), { isBusy: busy("vol-up") }))
