@@ -1,0 +1,50 @@
+// The Devices column's buttons as commands: each a [program, args] for exec on the device's machine (null: this
+// computer), the device's serial and any text always passed as "$1"/"$2" to a fixed sh script, never pasted into one.
+// Pure rules, no Herdr imports.
+import { TOOLS_PATH } from "./devices.js";
+
+const sh = (script, ...args) => ["sh", ["-c", `${TOOLS_PATH}\n${script}`, "herdr-vscode", ...args]];
+
+// Android keys (KeyEvent codes) the row's buttons send.
+export const KEYS = { home: "KEYCODE_HOME", back: "KEYCODE_BACK", recents: "KEYCODE_APP_SWITCH" };
+export const keyCommand = (serial, key) => sh('exec adb -s "$1" shell input keyevent "$2"', serial, KEYS[key]);
+
+// A quarter turn clockwise: auto-rotate off, then the next fixed rotation (0-3).
+export const rotateCommand = (serial) => sh(`r=$(adb -s "$1" shell settings get system user_rotation 2>/dev/null | tr -cd 0-9)
+adb -s "$1" shell settings put system accelerometer_rotation 0 &&
+exec adb -s "$1" shell settings put system user_rotation $(( (\${r:-0} + 1) % 4 ))`, serial);
+
+// Screenshots go to ~/.local/share/herdr-vscode/device-shots/ on the device's machine; the script prints the file's
+// path once it holds a picture. `stamp`: the file's name without .png (shotName).
+export const SHOTS = ".local/share/herdr-vscode/device-shots";
+export const shotName = (serial, date) => `${serial.replace(/[^A-Za-z0-9._-]/g, "_")}-${date.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "")}`;
+export function screenshotCommand(device, stamp) {
+  const take = device.platform === "ios" ? 'xcrun simctl io "$1" screenshot "$f.tmp.png" >/dev/null 2>&1 && mv -f "$f.tmp.png" "$f.tmp"'
+    : 'adb -s "$1" exec-out screencap -p > "$f.tmp"';
+  return sh(`d="$HOME/${SHOTS}"; mkdir -p "$d" || exit 1
+f="$d/$2.png"
+${take} && [ -s "$f.tmp" ] && mv -f "$f.tmp" "$f" && printf '%s\\n' "$f"
+s=$?; rm -f "$f.tmp"; exit $s`, device.serial, stamp);
+}
+
+// Opens a URL (a deep link) in the device: Android's VIEW intent (adb shell joins its arguments into one line for the
+// device's shell, so the URL goes there single-quoted), the simulator's openurl.
+export function linkCommand(device, url) {
+  if (device.platform === "ios") return sh('exec xcrun simctl openurl "$1" "$2"', device.serial, url);
+  return sh(`q=$(printf '%s' "$2" | sed "s/'/'\\\\\\\\''/g")
+exec adb -s "$1" shell "am start -W -a android.intent.action.VIEW -d '$q'"`, device.serial, url);
+}
+
+// The log in a terminal tab of a space on the device's machine: logcat, or the simulator's unified log.
+export function logArgv(device) {
+  if (device.platform === "ios") return ["sh", "-c", `${TOOLS_PATH}\nexec xcrun simctl spawn "$1" log stream --style compact`, "herdr-vscode", device.serial];
+  return ["sh", "-c", `${TOOLS_PATH}\nexec adb -s "$1" logcat -v color`, "herdr-vscode", device.serial];
+}
+
+// The iOS Simulator app showing this simulator (this computer only).
+export const simulatorCommand = (udid) => ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid]];
+
+// Whether this computer has scrcpy, through the same PATH as the mirrors'.
+export const SCRCPY_CHECK = sh("command -v scrcpy >/dev/null 2>&1");
+// macOS's Reduce Motion (System Settings › Accessibility › Display): "1" when on.
+export const REDUCE_MOTION = ["defaults", ["read", "com.apple.universalaccess", "reduceMotion"]];

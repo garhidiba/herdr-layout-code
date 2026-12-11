@@ -1,0 +1,81 @@
+// node --test mods/vscode-device/test/actions.test.mjs — the row's buttons (actions.js), each script run through a real
+// sh against a stand-in adb / xcrun that records its arguments.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keyCommand, rotateCommand, screenshotCommand, linkCommand, logArgv, shotName, simulatorCommand, SHOTS } from "../actions.js";
+
+// adb records each call (one line per argument, calls separated by "--"); `shell settings get` answers 1; `exec-out
+// screencap` writes PNG bytes, or nothing when SCREENCAP_FAIL is set. xcrun likewise.
+function box() {
+  const home = mkdtempSync(join(tmpdir(), "vsd-act-")), bin = join(home, "bin");
+  mkdirSync(bin);
+  const tool = (name, extra) => { writeFileSync(join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$@" -- >> "$HOME/calls"\n${extra}\n`); chmodSync(join(bin, name), 0o755); };
+  tool("adb", `case "$*" in *"settings get"*) printf '1\\r\\n';; *screencap*) [ -n "$SCREENCAP_FAIL" ] || printf 'PNGDATA';; esac`);
+  tool("xcrun", `case "$*" in *screenshot*) for f; do :; done; printf 'PNGDATA' > "$f";; esac`);
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+  return {
+    home, env,
+    run: ([program, args], extra = {}) => spawnSync(program, args, { env: { ...env, ...extra }, encoding: "utf8" }),
+    calls: () => existsSync(join(home, "calls")) ? readFileSync(join(home, "calls"), "utf8").split("--\n").filter(Boolean).map(c => c.trim().split("\n")) : [],
+  };
+}
+const android = { platform: "android", serial: "192.168.0.10:5555" }, ios = { platform: "ios", serial: "A1B2C3D4-0000-1111-2222-333344445555" };
+
+test("Home / Back / Recents send their key events to that device", () => {
+  const b = box();
+  for (const k of ["home", "back", "recents"]) assert.equal(b.run(keyCommand(android.serial, k)).status, 0);
+  assert.deepEqual(b.calls(), ["KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_APP_SWITCH"].map(code => ["-s", "192.168.0.10:5555", "shell", "input", "keyevent", code]));
+});
+
+test("Rotate turns auto-rotate off and goes a quarter turn on from the current rotation", () => {
+  const b = box();
+  assert.equal(b.run(rotateCommand("emulator-5554")).status, 0);
+  assert.deepEqual(b.calls().slice(1), [
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+    ["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "2"],
+  ]);
+});
+
+test("a screenshot lands in device-shots and prints its path; a failed capture leaves nothing", () => {
+  const b = box(), stamp = shotName(android.serial, new Date("2026-12-11T06:55:58.123Z"));
+  assert.equal(stamp, "192.168.0.10_5555-20261211T065558");
+  const r = b.run(screenshotCommand(android, stamp));
+  assert.equal(r.status, 0);
+  const file = join(b.home, SHOTS, `${stamp}.png`);
+  assert.equal(r.stdout.trim(), file);
+  assert.equal(readFileSync(file, "utf8"), "PNGDATA");
+  const fail = b.run(screenshotCommand(android, "again"), { SCREENCAP_FAIL: "1" });
+  assert.notEqual(fail.status, 0);
+  assert.equal(fail.stdout, "");
+  assert.deepEqual(readdirSync(join(b.home, SHOTS)), [`${stamp}.png`], "no temp file left");
+  const sim = b.run(screenshotCommand(ios, "sim"));
+  assert.equal(sim.status, 0);
+  assert.equal(readFileSync(sim.stdout.trim(), "utf8"), "PNGDATA");
+});
+
+test("a deep link reaches the device's shell as one quoted URL, quotes and & included", () => {
+  const b = box(), url = "myapp://open?id=1&name=it's $(touch pwned)";
+  assert.equal(b.run(linkCommand(android, url)).status, 0);
+  const [call] = b.calls();
+  assert.deepEqual(call.slice(0, 3), ["-s", "192.168.0.10:5555", "shell"]);
+  // What the device's sh would run: the URL as one word, unchanged.
+  const line = call[3];
+  const parsed = execFileSync("sh", ["-c", `set -- ${line}; for a; do printf '%s\\n' "$a"; done`], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(parsed, ["am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url]);
+  assert.equal(existsSync(join(b.home, "pwned")), false);
+  assert.equal(b.run(linkCommand(ios, url)).status, 0);
+  assert.deepEqual(b.calls()[1], ["simctl", "openurl", ios.serial, url]);
+});
+
+test("the log tab's argv and the Simulator app", () => {
+  const b = box();
+  const [program, ...args] = logArgv(android);
+  assert.equal(b.run([program, args]).status, 0);
+  assert.deepEqual(b.calls()[0], ["-s", "192.168.0.10:5555", "logcat", "-v", "color"]);
+  assert.deepEqual(logArgv(ios).slice(-1), [ios.serial]);
+  assert.deepEqual(simulatorCommand(ios.serial), ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", ios.serial]]);
+});

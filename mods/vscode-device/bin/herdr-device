@@ -1,0 +1,38 @@
+#!/bin/sh
+# Ask Herdr's Devices column (the vscode-device mod) to show itself or a device's mirror, from any shell on the computer
+# running Herdr or on a machine it reaches (hc machine ls):
+#   herdr-device open [serial]     show the Devices column (and that device)
+#   herdr-device mirror <serial>   open the device's screen in scrcpy (Android)
+# The request goes into ~/.local/share/herdr-vscode/device-requests/, which the column reads on its next pass (about
+# 3 s for the active space's machine, 15 s for the others). A plain `open` on the computer running Herdr goes straight
+# to it through `herdr-app do vscode-device.open` when that works. HERDR_DEVICE_NO_APP=1 skips that.
+set -eu
+
+usage() { echo "usage: herdr-device open [serial] | herdr-device mirror <serial>" >&2; exit 2; }
+action=${1:-}
+serial=${2:-}
+case "$action" in
+  open) ;;
+  mirror) [ -n "$serial" ] || usage ;;
+  *) usage ;;
+esac
+if [ -n "$serial" ]; then
+  case "$serial" in
+    -*|*[!A-Za-z0-9._:-]*) echo "herdr-device: not a device serial: $serial" >&2; exit 2 ;;
+  esac
+fi
+
+if [ "$action" = open ] && [ -z "$serial" ] && [ -z "${HERDR_DEVICE_NO_APP:-}" ] && command -v herdr-app >/dev/null 2>&1; then
+  if herdr-app do vscode-device.open >/dev/null 2>&1; then
+    echo "herdr-device: asked Herdr to show the Devices column"
+    exit 0
+  fi
+fi
+
+d="$HOME/.local/share/herdr-vscode/device-requests"
+mkdir -p "$d"
+now=$(date +%s)
+f="$d/$now-$$.req"
+if [ -n "$serial" ]; then printf '%s %s %s\n' "$now" "$action" "$serial" > "$f.tmp"; else printf '%s %s\n' "$now" "$action" > "$f.tmp"; fi
+mv -f "$f.tmp" "$f"
+echo "herdr-device: asked the Devices column to $action${serial:+ $serial}"
