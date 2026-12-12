@@ -4,7 +4,8 @@
 
 // Where adb hides when Herdr's PATH (a GUI app's) leaves it out: Android Studio's SDK on macOS and Linux, $ANDROID_HOME
 // / $ANDROID_SDK_ROOT, Homebrew.
-export const TOOLS_PATH = 'PATH="$PATH:$HOME/Library/Android/sdk/platform-tools:$HOME/Android/Sdk/platform-tools'
+export const TOOLS_PATH = 'ADB_MDNS="${ADB_MDNS:-0}"; export ADB_MDNS\n'
+  + 'PATH="$PATH:$HOME/Library/Android/sdk/platform-tools:$HOME/Android/Sdk/platform-tools'
   + '${ANDROID_HOME:+:$ANDROID_HOME/platform-tools:$ANDROID_HOME/sdk/platform-tools:$ANDROID_HOME/Sdk/platform-tools}'
   + '${ANDROID_SDK_ROOT:+:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/sdk/platform-tools:$ANDROID_SDK_ROOT/Sdk/platform-tools}'
   + ':/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; export PATH\n'

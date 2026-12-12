@@ -3,7 +3,7 @@
 // scrcpy-server (raw H.264 over adb forward) -> ffmpeg MJPEG pipe -> atomic frame files.
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -265,9 +265,18 @@ async function main() {
         const p = join(opts.outDir, f);
         let raw = "";
         try { raw = readFileSync(p, "utf8"); } catch { continue; }
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          try {
+            if (Date.now() - statSync(p).mtimeMs > 500) unlinkSync(p);
+          } catch {}
+          continue;
+        }
         try { unlinkSync(p); } catch {}
         try {
-          const msg = scaleMsg(JSON.parse(raw));
+          const msg = scaleMsg(parsed);
           for (const pkt of encodeControlMessage(msg, videoDims)) ctrlSock.write(pkt);
         } catch {}
       }

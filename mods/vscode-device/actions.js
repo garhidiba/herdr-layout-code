@@ -18,11 +18,20 @@ export const KEYCODES = KEYS;
 export const keyCommand = (serial, key) => sh('exec adb -s "$1" shell input keyevent "$2"', serial, KEYS[key]);
 
 // A quarter turn clockwise ("right", +1) or counter-clockwise ("left", +3): auto-rotate off, then the next rotation (0-3).
+// On Android emulators (`emulator-*`), also send `adb emu rotate` so the emulator window itself rotates.
 export const rotateCommand = (serial, dir = "right") => sh(`r=$(adb -s "$1" shell settings get system user_rotation 2>/dev/null | tr -cd 0-9)
 n=$(( (\${r:-0} + $2) % 4 ))
 adb -s "$1" shell settings put system accelerometer_rotation 0 &&
 adb -s "$1" shell settings put system user_rotation "$n" &&
-(adb -s "$1" shell wm user-rotation lock "$n" >/dev/null 2>&1 || true)`, serial, dir === "left" ? "3" : "1");
+(adb -s "$1" shell wm user-rotation lock "$n" >/dev/null 2>&1 || true) &&
+case "$1" in
+  emulator-*)
+    i=0
+    while [ "$i" -lt "$2" ]; do
+      adb -s "$1" emu rotate >/dev/null 2>&1 || break
+      i=$((i + 1))
+    done ;;
+esac`, serial, dir === "left" ? "3" : "1");
 
 // Screenshots go to ~/.local/share/herdr-vscode/device-shots/ on the device's machine; the script prints the file's
 // path once it holds a picture. `stamp`: the file's name without .png (shotName).

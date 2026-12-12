@@ -55,6 +55,11 @@ test("Rotate turns auto-rotate off and rotates clockwise (right) or counter-cloc
     ["-s", "emulator-5554", "shell", "wm", "user-rotation", "lock", "2"],
     ["-s", "emulator-5554", "shell", "wm", "user-rotation", "lock", "0"],
   ]);
+  const emuRotates = b.calls().filter(c => c.includes("emu") && c.includes("rotate"));
+  assert.equal(emuRotates.length, 5, "right(1) + right(1) + left(3) emu rotate calls");
+  const phys = box();
+  assert.equal(phys.run(rotateCommand(android.serial, "right")).status, 0);
+  assert.equal(phys.calls().filter(c => c.includes("emu")).length, 0, "physical device skips emu rotate");
 });
 
 test("a screenshot lands in device-shots and prints its path; a failed capture leaves nothing", () => {
