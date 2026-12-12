@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, u
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createJpegSplitter, frameName, maxFrameSeq, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
+import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
 import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
@@ -42,6 +42,23 @@ function findScrcpyServer() {
     }
   } catch {}
   return null;
+}
+
+export function streamHeaderLength(version) {
+  const major = Number(String(version ?? "").split(".")[0]);
+  return Number.isFinite(major) && major >= 4 ? 4 : 12;
+}
+
+export function parseStreamHeader(hdr, version) {
+  const len = streamHeaderLength(version);
+  if (!hdr || hdr.length < len) return null;
+  let videoDims = null;
+  if (len === 12) {
+    const dv = new DataView(hdr.buffer, hdr.byteOffset, 12);
+    const width = dv.getUint32(4, false), height = dv.getUint32(8, false);
+    if (width > 0 && height > 0) videoDims = { width, height };
+  }
+  return { videoDims, payload: hdr.length > len ? hdr.subarray(len) : null };
 }
 
 function getScrcpyVersion() {
@@ -280,6 +297,11 @@ async function main() {
   );
 
   const push = createJpegSplitter((jpeg) => {
+    const sz = parseJpegSize(jpeg);
+    if (sz) {
+      videoDims = sz;
+      dims = sz;
+    }
     seq += 1;
     const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
 
@@ -296,22 +318,24 @@ async function main() {
   sock.on("error", () => exitClean(1));
   ffmpegChild.stdin.on("error", () => {});
 
-  // Strip the 12-byte scrcpy codec meta header (codec_id + width + height) before piping raw H.264 to ffmpeg.
+  // Strip the scrcpy stream meta header (4 bytes on v4+, 12 bytes on v2/v3) before piping raw H.264 to ffmpeg.
+  const headerLen = streamHeaderLength(version);
   const applyCodecHeader = (hdr) => {
-    const dv = new DataView(hdr.buffer, hdr.byteOffset, 12);
-    const vw = dv.getUint32(4, false), vh = dv.getUint32(8, false);
-    if (vw > 0 && vh > 0) videoDims = { width: vw, height: vh };
-    if (hdr.length > 12) ffmpegChild.stdin.write(hdr.subarray(12));
+    const parsed = parseStreamHeader(hdr, version);
+    if (!parsed) return false;
+    if (parsed.videoDims) videoDims = parsed.videoDims;
+    if (parsed.payload) ffmpegChild.stdin.write(parsed.payload);
+    return true;
   };
   let codecHeader = conn.firstChunk;
-  if (codecHeader.length >= 12) {
+  if (codecHeader.length >= headerLen) {
     applyCodecHeader(codecHeader);
     codecHeader = null;
   }
   sock.on("data", (chunk) => {
     if (codecHeader) {
       codecHeader = Buffer.concat([codecHeader, chunk]);
-      if (codecHeader.length < 12) return;
+      if (codecHeader.length < headerLen) return;
       applyCodecHeader(codecHeader);
       codecHeader = null;
       return;

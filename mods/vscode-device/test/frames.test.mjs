@@ -15,7 +15,7 @@ import {
   maxFrameSeq,
   pruneOldFrames,
 } from "../frames.js";
-import { captureInitialFrame } from "../bin/stream-android.mjs";
+import { captureInitialFrame, streamHeaderLength, parseStreamHeader } from "../bin/stream-android.mjs";
 
 const makeJpeg = (payload = [0x01, 0x02, 0x03]) => Uint8Array.from([0xff, 0xd8, ...payload, 0xff, 0xd9]);
 
@@ -155,4 +155,27 @@ test("maxFrameSeq and pruneOldFrames protect newly written lower-numbered frames
 
   const prunedUnprotected = pruneOldFrames(files, 6);
   assert.deepEqual(prunedUnprotected, ["f-000089.jpg"]);
+});
+
+test("streamHeaderLength and parseStreamHeader handle scrcpy v4 4-byte header vs v3 12-byte header", () => {
+  assert.equal(streamHeaderLength("4.1"), 4);
+  assert.equal(streamHeaderLength("4.0"), 4);
+  assert.equal(streamHeaderLength("3.3.1"), 12);
+  assert.equal(streamHeaderLength("2.7"), 12);
+
+  // scrcpy 4.x: 4-byte codec_id followed immediately by H.264 SPS NAL (00 00 00 01 67 ...)
+  const v4 = Buffer.from([0x68, 0x32, 0x36, 0x34, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a]);
+  const p4 = parseStreamHeader(v4, "4.1");
+  assert.equal(p4.videoDims, null);
+  assert.deepEqual([...p4.payload], [0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a]);
+
+  // scrcpy 3.x: 4-byte codec_id + 4-byte width + 4-byte height + payload
+  const v3 = Buffer.alloc(16);
+  v3.writeUInt32BE(0x68323634, 0);
+  v3.writeUInt32BE(864, 4);
+  v3.writeUInt32BE(1920, 8);
+  v3.writeUInt32BE(0x00000001, 12);
+  const p3 = parseStreamHeader(v3, "3.1");
+  assert.deepEqual(p3.videoDims, { width: 864, height: 1920 });
+  assert.deepEqual([...p3.payload], [0x00, 0x00, 0x00, 0x01]);
 });
