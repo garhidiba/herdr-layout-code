@@ -73,14 +73,17 @@ export class ImagePanel {
     this.busy = null; this.error = null; this.drag = null; this.press = null; this.taken = null; // press: a single click's start
     this.pinchAt = 0;     // the last pinch step's time (imagefit.js wheelTo)
     this.bars = barsStart(); this.barsDue = 0; this.flashUntil = 0; // toolbar.js' state, its next wake
-    this.scope = "space"; this.pending = null; this.seenView = null; this.saveToken = 0;
-    // The scope setting, read now and every 2 s (the Settings dialog writes the file); the screen's density too (30 s).
+    this.scope = "space"; this.scopeReady = false; this.pending = null; this.seenView = null; this.saveToken = 0;
+    // The scope setting, read immediately (before screenDensity) and every 2 s; the screen's density too (30 s).
     cx.spawn(async cx => {
       for (;;) {
+        const scope = scopeOf(await readTextFile(`${appHome()}/vscode-settings.json`).catch(() => null));
+        const changed = scope !== this.scope || !this.scopeReady;
+        this.scope = scope;
+        this.scopeReady = true;
+        if (changed) cx.notify();
         const before = density;
         if ((await screenDensity()) !== before) cx.notify();
-        const scope = scopeOf(await readTextFile(`${appHome()}/vscode-settings.json`).catch(() => null));
-        if (scope !== this.scope) { this.scope = scope; cx.notify(); }
         await cx.sleep(2000);
       }
     });
@@ -130,7 +133,7 @@ export class ImagePanel {
         if (!st) throw new Error(`${baseName(file)} is no longer available`);
         const dir = `${appHome()}/${CACHE}`, id = pathHash(`image-panel:${on ?? ""}:${file}`);
         const made = await cachePreview(exec, { dir, id, file, on, kind: "image", ext, st,
-          progress: p => { this.busy = `Fetching from ${on}… ${Math.round(p * 100)}%`; cx.notify(); } });
+          progress: p => { if (this.want === want) { this.busy = `Fetching from ${on}… ${Math.round(p * 100)}%`; cx.notify(); } } });
         const local = `${dir}/${made.shown}`;
         const dims = ext === "svg" ? svgSize(await readTextFile(local).catch(() => null)) : imageSize(await headBytes(local));
         if (this.want !== want) return;
@@ -291,17 +294,17 @@ export class ImagePanel {
 
   render(cx) {
     const t = theme();
-    if (!this.modal) { // a request, taken once (setShared out of render)
+    if (!this.modal && this.scopeReady) { // a request, taken once (setShared out of render) after scope is known
       const ask = shared(IMAGE_OPEN);
       if (ask?.file && ask.at !== this.taken && Date.now() - ask.at < 5000) {
         this.taken = ask.at;
         cx.spawn(async () => this.show(ask.file, ask.on));
       }
     }
-    const cur = this.current();
+    const cur = this.scopeReady ? this.current() : null;
     if (this.wantKey(cur) !== this.want) {
       if (cur?.file) this.load(cur, cx);
-      else { this.want = null; this.img = null; this.list = null; }
+      else { this.want = null; this.img = null; this.list = null; this.busy = null; this.error = null; }
     } else if (!this.modal && this.img && JSON.stringify(cur?.view ?? null) !== this.seenView) {
       // A view kept by someone else (the dialog closing): shown here too.
       this.seenView = JSON.stringify(cur?.view ?? null);
