@@ -61,8 +61,10 @@ class Watch {
     });
     cx.spawn(async (cx) => {
       for (;;) {
-        await this.watcher.pass(activeMachine(), columnShown());
-        await cx.sleep(window()?.visible === false ? PASS_MS * 4 : PASS_MS);
+        const shown = columnShown();
+        await this.watcher.pass(activeMachine(), shown);
+        const active = shown || (shared(MIRRORS) ?? []).length > 0;
+        await cx.sleep(window()?.visible === false ? PASS_MS * 6 : active ? PASS_MS : PASS_MS * 3);
       }
     });
     cx.spawn(async () => { for (;;) this.watcher.command(await nextCommand(), activeMachine()); });

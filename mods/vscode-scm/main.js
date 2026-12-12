@@ -285,17 +285,18 @@ export default class SourceControl extends View {
     });
   }
 
-  // The 10s timer: a remote or unwatched panel reads every time, a watched one only when core.js stale() says so.
+  // The 10s timer: an unwatched local panel reads every time, a watched or remote one only when core.js stale() says so.
   tick(cx) {
+    if (this.on && window()?.visible === false) return;
     const context = this.context;
-    if (key() !== context || this.on || !this.watched) return this.refresh(cx);
+    if (key() !== context || (!this.on && !this.watched)) return this.refresh(cx);
     cx.spawn(async (cx) => { if (await stale(this.read?.context === context ? this.read : null, () => this.stamp()) && key() === context) this.refresh(cx); });
   }
 
   // What tick() compares (core.js stampOf): the folder and each listed repo's .git, index, HEAD, FETCH_HEAD and packed-refs.
   stamp() {
     const files = ["", "/index", "/HEAD", "/FETCH_HEAD", "/packed-refs"];
-    return stampOf(exec, [location().cwd, ...this.repos.flatMap((r) => files.map((f) => `${r.path}/.git${f}`))], window()?.platform);
+    return stampOf(exec, [location().cwd, ...this.repos.flatMap((r) => files.map((f) => `${r.path}/.git${f}`))], window()?.platform, this.on);
   }
 
   refresh(cx) {
@@ -312,7 +313,7 @@ export default class SourceControl extends View {
     cx.spawn(async (cx) => {
       try {
         // Taken before the read, so a change during it shows at the next tick.
-        const stamp = on ? null : await this.stamp();
+        const stamp = await this.stamp();
         const { top, repos } = await repoList(cwd, on);
         if (key() !== context) return;
         const selected = pickRepo(repos, top, this.selected);

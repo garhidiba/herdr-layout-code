@@ -38,7 +38,7 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const settingsPath = () => `${appHome()}/vscode-settings.json`;
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
-const FALLBACK = 60000;
+const FALLBACK = 180000;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -353,12 +353,24 @@ export default class Spaces extends View {
         this.git[key] = null;
         return;
       }
-      // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-      const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on });
-      const repo = common.stdout.trim();
-      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const info = { name, branch: null, ahead: 0, behind: 0, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
+      let name, repo, linked;
+      const prev = this.git[key];
+      if (prev) {
+        ({ name, repo, linked } = prev);
+      } else {
+        // The repo's own .git folder names it; a worktree's top differs from it.
+        const rp = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, on });
+        const [topLine = "", commonLine = ""] = rp.stdout.trim().split(/\r?\n/);
+        if (rp.code !== 0 || !topLine || !commonLine) {
+          this.unsure.add(key);
+          this.git[key] ??= null;
+          return;
+        }
+        name = commonLine.endsWith("/.git") ? base(commonLine.slice(0, -5)) : base(commonLine).replace(/\.git$/, "");
+        repo = JSON.stringify([on, commonLine]);
+        linked = commonLine !== `${topLine}/.git`;
+      }
+      const info = { name, branch: null, ahead: 0, behind: 0, repo, linked };
       for (const line of r.stdout.split("\n")) {
         if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
         else if (line.startsWith("# branch.ab ")) {

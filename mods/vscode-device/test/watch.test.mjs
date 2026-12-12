@@ -205,3 +205,15 @@ test("watcher switches Android mirror resolution without dropping it, adopts suf
   assert.deepEqual(w.shared.get(MIRRORS), []);
   assert.ok(!w.live.has(name1440), "suffixed terminal killed by stopMirror");
 });
+
+test("after initial adoption with no mirrors wanted or running, subsequent passes skip hc ls --json", async () => {
+  const { w, watcher } = world();
+  await watcher.pass(null, false);
+  const lsCallsAfterFirst = w.calls.filter(c => c[0] === "ls").length;
+  assert.equal(lsCallsAfterFirst, 1);
+
+  await watcher.pass(null, false);
+  await watcher.pass(null, false);
+  const lsCallsAfterIdle = w.calls.filter(c => c[0] === "ls").length;
+  assert.equal(lsCallsAfterIdle, 1);
+});

@@ -72,7 +72,7 @@ function activeFile(f, viewer) {
 }
 // Other spaces' trees load in the background: 3s after start, 2 at a time, again every 10 minutes
 // (and when a space appears), skipping ones loaded in the last 2 minutes.
-const CACHE = "vscode-explorer.cache", FRESH = 120000, PRELOAD_EVERY = 600000, SAVE_EVERY = 60000, REMOTE_POLL = 3000;
+const CACHE = "vscode-explorer.cache", FRESH = 120000, PRELOAD_EVERY = 600000, SAVE_EVERY = 60000, REMOTE_POLL = 10000;
 // A watched tree reads again at most every 5s while its folder changes (a build); the header spins once a read takes 0.4s.
 const QUIET = 5000, SLOW = 400;
 
@@ -189,7 +189,7 @@ export default class Files extends View {
       if (this.known && spaces().some(s => !this.known.has(s.id))) this.preloadAll(cx);
     });
     // Remote folders can't be watched (watchFolder is local), so a remote tree polls in its place.
-    cx.timer.every(REMOTE_POLL, cx => { if (this.on) this.refresh(cx); });
+    cx.timer.every(REMOTE_POLL, cx => { if (this.on) this.remoteTick(cx); });
     cx.timer.after(3000, cx => this.preloadAll(cx));
     cx.timer.every(PRELOAD_EVERY, cx => this.preloadAll(cx));
   }
@@ -280,20 +280,28 @@ export default class Files extends View {
     });
   }
 
-  // The 10s timer: a remote or unwatched tree reads every time, a watched one only when core.js stale() says so.
+  // The 10s timer: a local unwatched tree reads every time, a watched one only when core.js stale() says so.
   tick(cx) {
+    if (this.on) return;
     const context = this.context;
-    if (!context || key() !== context.key || this.on || !this.watched) return this.refresh(cx);
+    if (!context || key() !== context.key || !this.watched) return this.refresh(cx);
+    cx.spawn(async cx => { if (await stale(context.seen, () => this.stamp(context)) && this.current(context)) this.refresh(cx); });
+  }
+
+  remoteTick(cx) {
+    if (window()?.visible === false) return;
+    const context = this.context;
+    if (!context || key() !== context.key) return this.refresh(cx);
     cx.spawn(async cx => { if (await stale(context.seen, () => this.stamp(context)) && this.current(context)) this.refresh(cx); });
   }
 
   // What tick() compares (core.js stampOf): the root, the open folders, and the repo's index and HEAD (its .git may be
   // above the root, where the watch doesn't look).
   async stamp(context) {
-    const { cwd } = context;
-    context.gitDir ??= await exec("git", ["rev-parse", "--absolute-git-dir"], { cwd }).then(r => r.code === 0 ? r.stdout.trim() : "", () => "");
+    const { cwd, on } = context;
+    context.gitDir ??= await exec("git", ["rev-parse", "--absolute-git-dir"], { cwd, on }).then(r => r.code === 0 ? r.stdout.trim() : "", () => "");
     const git = context.gitDir ? [context.gitDir, `${context.gitDir}/index`, `${context.gitDir}/HEAD`] : [];
-    return stampOf(exec, [cwd, ...[...this.folders].map(f => `${cwd}/${f}`), ...git], window()?.platform);
+    return stampOf(exec, [cwd, ...[...this.folders].map(f => `${cwd}/${f}`), ...git], window()?.platform, on);
   }
 
   current(context) {
@@ -330,7 +338,7 @@ export default class Files extends View {
     cx.spawn(async cx => {
       try {
         // Taken before the read, so a change during it shows at the next tick.
-        const stamp = on ? null : await this.stamp(context);
+        const stamp = await this.stamp(context);
         const fast = await coreTree(cwd, on, this.folders);
         if (fast && !this.current(context)) return;
         if (fast) {

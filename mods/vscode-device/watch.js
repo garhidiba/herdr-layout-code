@@ -95,10 +95,11 @@ export function createWatcher(io) {
   }
 
   async function mirrors(rows, now) {
+    let wanted = io.shared(MIRRORS) ?? [];
+    if (adopted && !wanted.length && !before.size) return;
     const list = await json(["ls", "--json"]);
     if (!list) return;
     const running = new Set((list.terminals ?? []).filter(t => t.state === "live" && t.name?.startsWith(PREFIX)).map(t => t.name));
-    let wanted = io.shared(MIRRORS) ?? [];
     // After a restart or a reload: mirrors still running are taken over; ones that ended meanwhile are forgotten.
     if (!adopted) { adopted = true; wanted = wanted.filter(w => !w.started || [...running].some(n => isMirrorFor(n, w.machine, w.serial))); }
     const plan = planMirrors({ wanted, scans, machines: rows, running, before, now, deps, appHome: io.appHome?.() ?? "" });

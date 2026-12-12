@@ -82,8 +82,13 @@ export const relevant = (paths) => !paths?.length || paths.some((p) => !UNWATCHE
 
 // One `stat` of the paths (mtime, ctime, size and inode; a missing path prints nothing) as a string to compare, or
 // null when it can't run (Windows). Cheap next to a listing: no folder is read.
-export async function stampOf(exec, paths, platform) {
-  if (platform === "windows" || !paths.length) return null;
+export async function stampOf(exec, paths, platform, on = null) {
+  if (!paths.length) return null;
+  if (on) {
+    const r = await exec("sh", ["-c", 'stat -L -f "%N %Fm %Fc %z %i" -- "$@" 2>/dev/null || stat -L -c "%n %y %z %s %i" -- "$@" 2>/dev/null', "stamp", ...paths], { on }).catch(() => null);
+    return r?.stdout ? r.stdout : null;
+  }
+  if (platform === "windows") return null;
   const format = platform === "macos" ? ["-f", "%N %Fm %Fc %z %i"] : ["-c", "%n %y %z %s %i"];
   const r = await exec("stat", ["-L", ...format, "--", ...paths]).catch(() => null);
   return r ? r.stdout : null;

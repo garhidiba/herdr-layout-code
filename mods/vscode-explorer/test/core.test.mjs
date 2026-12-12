@@ -142,6 +142,18 @@ test("a stamp is one stat of the paths in the platform's format, and none on Win
   assert.equal(runs.length, 2);
 });
 
+test("remote stampOf passes on and returns null when stdout is empty", async () => {
+  const runs = [];
+  const exec = async (cmd, args, opts) => {
+    runs.push({ cmd, args, opts });
+    return opts?.on === "box" && args.includes("/p") ? { code: 0, stdout: "/p 1 1 64 7\n", stderr: "" } : { code: 1, stdout: "", stderr: "" };
+  };
+  assert.equal(await stampOf(exec, ["/p"], "macos", "box"), "/p 1 1 64 7\n");
+  assert.deepEqual(runs[0].opts, { on: "box" });
+  assert.equal(runs[0].cmd, "sh");
+  assert.equal(await stampOf(exec, ["/missing"], "macos", "box"), null);
+});
+
 test("a watched panel reads again only when its stamp moved or 5 minutes passed", async () => {
   const at = 1e12, stamp = (s) => async () => s;
   assert.equal(await stale(null, stamp("a"), at), true); // never read
