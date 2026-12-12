@@ -99,3 +99,28 @@ test("SCAN on a machine without adb, or not a Mac, says so and lists nothing", (
   assert.equal(scan.adb, "missing");
   assert.deepEqual(scan.devices, []);
 });
+
+test("SCAN discovers adb under ANDROID_HOME/sdk/platform-tools", () => {
+  const box = sandbox({ uname: "echo Linux" });
+  const sdkParent = join(box.home, "custom-android");
+  const pt = join(sdkParent, "sdk", "platform-tools");
+  mkdirSync(pt, { recursive: true });
+  writeFileSync(join(pt, "adb"), `#!/bin/sh\n[ "$1" = devices ] && cat <<'EOF'\n${ADB}EOF\n`);
+  chmodSync(join(pt, "adb"), 0o755);
+  const scan = parseScan(execFileSync("sh", ["-c", SCAN], { env: { ...box.env, ANDROID_HOME: sdkParent }, encoding: "utf8" }));
+  assert.equal(scan.adb, "ok");
+  assert.equal(scan.devices.length, 4);
+});
+
+test("SCAN discovers adb from ANDROID_HOME in ~/.zshrc when env has no ANDROID_HOME", () => {
+  const box = sandbox({ uname: "echo Linux" });
+  const sdkParent = join(box.home, "rc-android");
+  const pt = join(sdkParent, "sdk", "platform-tools");
+  mkdirSync(pt, { recursive: true });
+  writeFileSync(join(pt, "adb"), `#!/bin/sh\n[ "$1" = devices ] && cat <<'EOF'\n${ADB}EOF\n`);
+  chmodSync(join(pt, "adb"), 0o755);
+  writeFileSync(join(box.home, ".zshrc"), `# export ANDROID_HOME="/nonexistent"\nexport ANDROID_HOME="${sdkParent}" # comment\n`);
+  const scan = box.scan();
+  assert.equal(scan.adb, "ok");
+  assert.equal(scan.devices[0]?.serial, "emulator-5554");
+});
