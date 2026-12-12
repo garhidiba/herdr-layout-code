@@ -61,6 +61,32 @@ export function parseStreamHeader(hdr, version) {
   return { videoDims, payload: hdr.length > len ? hdr.subarray(len) : null };
 }
 
+// Extracts the first H.264 Annex-B SPS NAL unit (type 7) as hex, or null if none is present in `buf`.
+export function extractH264Sps(buf) {
+  if (!buf || buf.length < 5) return null;
+  const findStart = (from) => {
+    for (let i = from; i + 3 < buf.length; i++) {
+      if (buf[i] === 0 && buf[i + 1] === 0) {
+        if (buf[i + 2] === 1) return { pos: i, len: 3 };
+        if (buf[i + 2] === 0 && buf[i + 3] === 1) return { pos: i, len: 4 };
+      }
+    }
+    return null;
+  };
+  let sc = findStart(0);
+  while (sc) {
+    const nalStart = sc.pos + sc.len;
+    if (nalStart >= buf.length) return null;
+    const next = findStart(nalStart);
+    const nalEnd = next ? next.pos : buf.length;
+    if ((buf[nalStart] & 0x1f) === 7 && nalEnd > nalStart) {
+      return Buffer.from(buf.subarray(nalStart, nalEnd)).toString("hex");
+    }
+    sc = next;
+  }
+  return null;
+}
+
 function getScrcpyVersion() {
   const out = execFileSync("scrcpy", ["--version"], { encoding: "utf8", timeout: 5000 });
   const ver = parseScrcpyVersion(out);
@@ -292,40 +318,62 @@ async function main() {
   ctrlSweep = setInterval(drainControlFiles, 100);
   drainControlFiles();
 
-  ffmpegChild = spawn(
-    "ffmpeg",
-    [
-      "-nostdin", "-loglevel", "error", "-threads", "1",
-      "-probesize", "4096", "-analyzeduration", "100000",
-      "-flags", "low_delay",
-      "-f", "h264", "-i", "pipe:0",
-      "-pix_fmt", "yuvj420p", "-strict", "unofficial",
-      "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
-    ],
-    { env, stdio: ["pipe", "pipe", "pipe"] },
-  );
-
-  const push = createJpegSplitter((jpeg) => {
-    const sz = parseJpegSize(jpeg);
-    if (sz) {
-      videoDims = sz;
-      dims = sz;
-    }
-    seq += 1;
-    const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
-
-    try {
-      for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
-        try { unlinkSync(join(opts.outDir, old)); } catch {}
+  const startFfmpeg = () => {
+    const prev = ffmpegChild;
+    const child = spawn(
+      "ffmpeg",
+      [
+        "-nostdin", "-loglevel", "error", "-threads", "1",
+        "-probesize", "4096", "-analyzeduration", "100000",
+        "-flags", "low_delay",
+        "-f", "h264", "-i", "pipe:0",
+        "-pix_fmt", "yuvj420p", "-strict", "unofficial",
+        "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
+      ],
+      { env, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const push = createJpegSplitter((jpeg) => {
+      if (child !== ffmpegChild) return;
+      const sz = parseJpegSize(jpeg);
+      if (sz) {
+        videoDims = sz;
+        dims = sz;
       }
-    } catch {}
-  });
+      seq += 1;
+      const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
 
-  ffmpegChild.stdout.on("data", (chunk) => push(chunk));
-  ffmpegChild.on("exit", () => exitClean(0));
+      try {
+        for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
+          try { unlinkSync(join(opts.outDir, old)); } catch {}
+        }
+      } catch {}
+    });
+    child.stdout.on("data", (chunk) => push(chunk));
+    child.on("exit", () => { if (child === ffmpegChild) exitClean(0); });
+    child.stdin.on("error", () => {});
+    ffmpegChild = child;
+    if (prev) {
+      try { prev.stdin.end(); } catch {}
+      try { prev.kill("SIGTERM"); } catch {}
+    }
+  };
+
+  startFfmpeg();
   sock.on("close", () => exitClean(0));
   sock.on("error", () => exitClean(1));
-  ffmpegChild.stdin.on("error", () => {});
+
+  // When the device rotates, scrcpy-server restarts MediaCodec with a new SPS; respawn ffmpeg so its
+  // mjpeg output adopts the new landscape/portrait dimensions instead of stretching into the initial size.
+  let lastSps = null;
+  const writeH264 = (chunk) => {
+    if (!chunk || chunk.length === 0) return;
+    const sps = extractH264Sps(chunk);
+    if (sps) {
+      if (lastSps && sps !== lastSps) startFfmpeg();
+      lastSps = sps;
+    }
+    ffmpegChild?.stdin.write(chunk);
+  };
 
   // Strip the scrcpy stream meta header (4 bytes on v4+, 12 bytes on v2/v3) before piping raw H.264 to ffmpeg.
   const headerLen = streamHeaderLength(version);
@@ -333,7 +381,7 @@ async function main() {
     const parsed = parseStreamHeader(hdr, version);
     if (!parsed) return false;
     if (parsed.videoDims) videoDims = parsed.videoDims;
-    if (parsed.payload) ffmpegChild.stdin.write(parsed.payload);
+    if (parsed.payload) writeH264(parsed.payload);
     return true;
   };
   let codecHeader = conn.firstChunk;
@@ -349,7 +397,7 @@ async function main() {
       codecHeader = null;
       return;
     }
-    ffmpegChild.stdin.write(chunk);
+    writeH264(chunk);
   });
   sock.resume();
 }

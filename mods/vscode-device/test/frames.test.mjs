@@ -15,7 +15,7 @@ import {
   maxFrameSeq,
   pruneOldFrames,
 } from "../frames.js";
-import { captureInitialFrame, streamHeaderLength, parseStreamHeader } from "../bin/stream-android.mjs";
+import { captureInitialFrame, streamHeaderLength, parseStreamHeader, extractH264Sps } from "../bin/stream-android.mjs";
 
 const makeJpeg = (payload = [0x01, 0x02, 0x03]) => Uint8Array.from([0xff, 0xd8, ...payload, 0xff, 0xd9]);
 
@@ -178,4 +178,14 @@ test("streamHeaderLength and parseStreamHeader handle scrcpy v4 4-byte header vs
   const p3 = parseStreamHeader(v3, "3.1");
   assert.deepEqual(p3.videoDims, { width: 864, height: 1920 });
   assert.deepEqual([...p3.payload], [0x00, 0x00, 0x00, 0x01]);
+});
+
+test("extractH264Sps finds SPS NAL unit and detects orientation/resolution changes", () => {
+  const spsPortrait = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a, 0x8d, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce]);
+  const spsLandscape = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a, 0x99, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce]);
+  const idrOnly = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
+  assert.equal(extractH264Sps(spsPortrait), "6742c02a8d");
+  assert.equal(extractH264Sps(spsLandscape), "6742c02a99");
+  assert.notEqual(extractH264Sps(spsPortrait), extractH264Sps(spsLandscape));
+  assert.equal(extractH264Sps(idrOnly), null);
 });
