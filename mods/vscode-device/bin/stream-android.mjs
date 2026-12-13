@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize, pruneOldFrames } from "../frames.js";
+import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize } from "../frames.js";
 import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
@@ -85,6 +85,36 @@ export function extractH264Sps(buf) {
     sc = next;
   }
   return null;
+}
+
+export function hasVideoToolbox(env = process.env) {
+  if (process.platform !== "darwin") return false;
+  try {
+    const out = execFileSync("ffmpeg", ["-hide_banner", "-hwaccels"], {
+      env,
+      encoding: "utf8",
+      timeout: 3000,
+    });
+    return /\bvideotoolbox\b/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+export function buildFfmpegArgs({ hwaccel = false } = {}) {
+  const args = [
+    "-nostdin", "-loglevel", "error", "-threads", "1",
+    "-probesize", "4096", "-analyzeduration", "100000",
+    "-fflags", "nobuffer",
+    "-flags", "low_delay",
+  ];
+  if (hwaccel === true) args.push("-hwaccel", "videotoolbox");
+  args.push(
+    "-f", "h264", "-i", "pipe:0",
+    "-pix_fmt", "yuvj420p", "-strict", "unofficial",
+    "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
+  );
+  return args;
 }
 
 function getScrcpyVersion() {
@@ -240,9 +270,16 @@ async function main() {
   process.on("SIGINT", () => exitClean(0));
   process.on("exit", cleanup);
 
-  let seq = maxFrameSeq(readdirSync(opts.outDir));
+  const existingFrames = readdirSync(opts.outDir).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
+  let seq = maxFrameSeq(existingFrames);
+  const writtenFrames = [...existingFrames];
   if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlReady: true })) {
     seq += 1;
+    writtenFrames.push(frameName(seq));
+    while (writtenFrames.length > 6) {
+      const old = writtenFrames.shift();
+      try { unlinkSync(join(opts.outDir, old)); } catch {}
+    }
   }
 
   adb(["push", serverPath, "/data/local/tmp/scrcpy-server.jar"]);
@@ -262,6 +299,7 @@ async function main() {
       "send_frame_meta=false",
       "audio=false",
       "control=true",
+      "video_bit_rate=4000000",
       `max_size=${opts.maxSize}`,
       `max_fps=${opts.maxFps}`,
     ],
@@ -318,22 +356,18 @@ async function main() {
   ctrlSweep = setInterval(drainControlFiles, 100);
   drainControlFiles();
 
+  let useHwAccel = hasVideoToolbox(env);
   const startFfmpeg = () => {
     const prev = ffmpegChild;
+    let framesFromCurrentFfmpeg = 0;
     const child = spawn(
       "ffmpeg",
-      [
-        "-nostdin", "-loglevel", "error", "-threads", "1",
-        "-probesize", "4096", "-analyzeduration", "100000",
-        "-flags", "low_delay",
-        "-f", "h264", "-i", "pipe:0",
-        "-pix_fmt", "yuvj420p", "-strict", "unofficial",
-        "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
-      ],
+      buildFfmpegArgs({ hwaccel: useHwAccel }),
       { env, stdio: ["pipe", "pipe", "pipe"] },
     );
     const push = createJpegSplitter((jpeg) => {
       if (child !== ffmpegChild) return;
+      framesFromCurrentFfmpeg += 1;
       const sz = parseJpegSize(jpeg);
       if (sz) {
         videoDims = sz;
@@ -341,15 +375,24 @@ async function main() {
       }
       seq += 1;
       const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
-
-      try {
-        for (const old of pruneOldFrames(readdirSync(opts.outDir), 6, file)) {
+      writtenFrames.push(file);
+      while (writtenFrames.length > 6) {
+        const old = writtenFrames.shift();
+        if (old !== file) {
           try { unlinkSync(join(opts.outDir, old)); } catch {}
         }
-      } catch {}
+      }
     });
     child.stdout.on("data", (chunk) => push(chunk));
-    child.on("exit", () => { if (child === ffmpegChild) exitClean(0); });
+    child.on("exit", () => {
+      if (child !== ffmpegChild) return;
+      if (!cleaned && framesFromCurrentFfmpeg === 0 && useHwAccel) {
+        useHwAccel = false;
+        startFfmpeg();
+        return;
+      }
+      exitClean(0);
+    });
     child.stdin.on("error", () => {});
     ffmpegChild = child;
     if (prev) {

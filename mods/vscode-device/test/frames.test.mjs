@@ -15,7 +15,7 @@ import {
   maxFrameSeq,
   pruneOldFrames,
 } from "../frames.js";
-import { captureInitialFrame, streamHeaderLength, parseStreamHeader, extractH264Sps } from "../bin/stream-android.mjs";
+import { captureInitialFrame, streamHeaderLength, parseStreamHeader, extractH264Sps, buildFfmpegArgs, hasVideoToolbox } from "../bin/stream-android.mjs";
 
 const makeJpeg = (payload = [0x01, 0x02, 0x03]) => Uint8Array.from([0xff, 0xd8, ...payload, 0xff, 0xd9]);
 
@@ -188,4 +188,18 @@ test("extractH264Sps finds SPS NAL unit and detects orientation/resolution chang
   assert.equal(extractH264Sps(spsLandscape), "6742c02a99");
   assert.notEqual(extractH264Sps(spsPortrait), extractH264Sps(spsLandscape));
   assert.equal(extractH264Sps(idrOnly), null);
+});
+
+test("buildFfmpegArgs includes nobuffer and inserts videotoolbox before -f h264 only when hwaccel is true", () => {
+  const sw = buildFfmpegArgs();
+  const nobufIdx = sw.indexOf("-fflags");
+  assert.ok(nobufIdx >= 0 && sw[nobufIdx + 1] === "nobuffer");
+  assert.equal(sw.includes("-hwaccel"), false);
+
+  const hw = buildFfmpegArgs({ hwaccel: true });
+  const hwIdx = hw.indexOf("-hwaccel");
+  const fmtIdx = hw.indexOf("-f");
+  assert.ok(hwIdx >= 0 && hw[hwIdx + 1] === "videotoolbox");
+  assert.ok(hwIdx < fmtIdx && hw[fmtIdx + 1] === "h264");
+  assert.equal(typeof hasVideoToolbox({ PATH: "" }), "boolean");
 });
