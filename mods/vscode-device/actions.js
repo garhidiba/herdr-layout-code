@@ -23,6 +23,7 @@ export const rotateCommand = (serial, dir = "right") => sh(`r=$(adb -s "$1" shel
 n=$(( (\${r:-0} + $2) % 4 ))
 adb -s "$1" shell settings put system accelerometer_rotation 0 &&
 adb -s "$1" shell settings put system user_rotation "$n" &&
+(adb -s "$1" shell wm fixed-to-user-rotation enabled >/dev/null 2>&1 || true) &&
 (adb -s "$1" shell wm user-rotation lock "$n" >/dev/null 2>&1 || true) &&
 case "$1" in
   emulator-*)

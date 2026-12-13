@@ -49,6 +49,12 @@ test("Rotate turns auto-rotate off and rotates clockwise (right) or counter-cloc
     ["-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
     ["-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "0"],
   ]);
+  const fixed = b.calls().filter(c => c.includes("fixed-to-user-rotation"));
+  assert.deepEqual(fixed, [
+    ["-s", "emulator-5554", "shell", "wm", "fixed-to-user-rotation", "enabled"],
+    ["-s", "emulator-5554", "shell", "wm", "fixed-to-user-rotation", "enabled"],
+    ["-s", "emulator-5554", "shell", "wm", "fixed-to-user-rotation", "enabled"],
+  ]);
   const locks = b.calls().filter(c => c.includes("user-rotation"));
   assert.deepEqual(locks, [
     ["-s", "emulator-5554", "shell", "wm", "user-rotation", "lock", "2"],
