@@ -16,7 +16,7 @@ import { deviceKey, deviceName, deviceKind, stateNote, isReady } from "./devices
 import { mirrorReach, popoutArgv, popoutName, hcRunArgs, parseTunnel, fnv } from "./remote.js";
 import { frameDirKey, frameRelPath } from "./frames.js";
 import { fitStageSize, targetMaxSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "./pointer.js";
-import { keyCommand, rotateCommand, screenshotCommand, shotName, linkCommand, logArgv, simulatorCommand,
+import { keyCommand, powerCommand, rotateCommand, screenshotCommand, shotName, linkCommand, logArgv, simulatorCommand,
   tapCommand, swipeCommand, REDUCE_MOTION } from "./actions.js";
 
 const ICON = "mods/vscode-device/device.svg", CHEVRON = { open: "mods/vscode-device/chevron-down.svg", closed: "mods/vscode-device/chevron.svg" };
@@ -476,9 +476,17 @@ export default class Devices extends View {
         runAct(k, keyCommand(m.serial, k))(cx);
       };
 
+      const isEmulator = Boolean(dObj?.emulator || /^emulator-/.test(String(m.serial ?? "")));
+      const onPower = isEmulator
+        ? (cx) => this.act(key, "power", cx, async () => {
+            await this.runOn(m.machine, powerCommand(m.serial));
+            setShared(KICK, Date.now());
+          })
+        : runKey("power");
+
       const stageRail = v_flex().id("stage-rail").w(44).flex_none().py(6).gap(4).items_center().rounded(10).bg(t.background).border_1().border_color(t.border)
         .when(android, el => el
-          .child(railBtn("stage-rail-power", "power", "Power", runKey("power"), { isBusy: busy("power") }))
+          .child(railBtn("stage-rail-power", "power", isEmulator ? "Shut down emulator" : "Power", onPower, { isBusy: busy("power") }))
           .child(railBtn("stage-rail-vol-up", "vol-up", "Volume Up", runKey("vol-up"), { isBusy: busy("vol-up") }))
           .child(railBtn("stage-rail-vol-down", "vol-down", "Volume Down", runKey("vol-down"), { isBusy: busy("vol-down") })))
         .child(railBtn("stage-rail-shot", "camera", "Screenshot", (cx) => this.screenshot(key, dObj, m.machine, cx), { isBusy: busy("shot") }))

@@ -16,6 +16,9 @@ export const KEYS = {
 };
 export const KEYCODES = KEYS;
 export const keyCommand = (serial, key) => sh('exec adb -s "$1" shell input keyevent "$2"', serial, KEYS[key]);
+export const powerCommand = (serial) => /^emulator-/.test(String(serial ?? ""))
+  ? sh('exec adb -s "$1" emu kill', serial)
+  : keyCommand(serial, "power");
 
 // A quarter turn clockwise ("right", +1) or counter-clockwise ("left", +3): auto-rotate off, then the next rotation (0-3).
 // On Android emulators (`emulator-*`), also send `adb emu rotate` so the emulator window itself rotates.

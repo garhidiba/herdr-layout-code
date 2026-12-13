@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keyCommand, rotateCommand, screenshotCommand, linkCommand, logArgv, shotName, simulatorCommand, tapCommand, swipeCommand, DEPS_CHECK, parseDepsCheck, SHOTS } from "../actions.js";
+import { keyCommand, powerCommand, rotateCommand, screenshotCommand, linkCommand, logArgv, shotName, simulatorCommand, tapCommand, swipeCommand, DEPS_CHECK, parseDepsCheck, SHOTS } from "../actions.js";
 
 // adb records each call (one line per argument, calls separated by "--"); `shell settings get` answers 1; `exec-out
 // screencap` writes PNG bytes, or nothing when SCREENCAP_FAIL is set. xcrun likewise.
@@ -33,6 +33,16 @@ test("Home / Back / Recents / Power / Volume send their key events to that devic
     ["KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_APP_SWITCH", "KEYCODE_POWER", "KEYCODE_VOLUME_UP", "KEYCODE_VOLUME_DOWN"]
       .map(code => ["-s", "192.168.0.10:5555", "shell", "input", "keyevent", code]),
   );
+});
+
+test("powerCommand shuts down emulators via emu kill and sends KEYCODE_POWER to physical devices", () => {
+  const b = box();
+  assert.equal(b.run(powerCommand("emulator-5554")).status, 0);
+  assert.equal(b.run(powerCommand("192.168.0.10:5555")).status, 0);
+  assert.deepEqual(b.calls(), [
+    ["-s", "emulator-5554", "emu", "kill"],
+    ["-s", "192.168.0.10:5555", "shell", "input", "keyevent", "KEYCODE_POWER"],
+  ]);
 });
 
 test("Rotate turns auto-rotate off and rotates clockwise (right) or counter-clockwise (left)", () => {

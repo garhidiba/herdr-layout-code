@@ -458,9 +458,11 @@ test("vertical emulator icon rail: 10 Android actions, iOS filter (Screenshot & 
     assert.ok(call(tree, id, "tooltip"), `${id} has tooltip`);
   }
 
-  // Power, Vol Up, Rotate Left run expected adb commands
+  // Power (Shut down emulator for emulator-5554), Vol Up, Rotate Left run expected adb commands
+  assert.equal(call(tree, "stage-rail-power", "tooltip"), "Shut down emulator");
   await click(tree, "stage-rail-power");
-  assert.deepEqual(world.execs.at(-1)[1].slice(-2), ["emulator-5554", "KEYCODE_POWER"]);
+  assert.match(world.execs.at(-1)[1][1], /emu kill/);
+  assert.equal(world.execs.at(-1)[1].at(-1), "emulator-5554");
   await click(draw(view), "stage-rail-vol-up");
   assert.deepEqual(world.execs.at(-1)[1].slice(-2), ["emulator-5554", "KEYCODE_VOLUME_UP"]);
   await click(draw(view), "stage-rail-rotate-left");
@@ -489,6 +491,15 @@ test("vertical emulator icon rail: 10 Android actions, iOS filter (Screenshot & 
   for (const id of ["stage-rail-power", "stage-rail-vol-up", "stage-rail-vol-down", "stage-rail-rotate-left", "stage-rail-rotate-right", "stage-rail-back", "stage-rail-home", "stage-rail-recents"]) {
     assert.equal(byId(iosRail, id), null, `iOS rail omits ${id}`);
   }
+
+  // Physical Android device keeps Power tooltip and KEYCODE_POWER
+  const usbView = setup({ devices: [{ ...usb, state: "device" }] });
+  const usbKey = deviceKey(null, usb.serial);
+  await click(draw(usbView), `mirror-${usbKey}`);
+  const usbTree = draw(usbView);
+  assert.equal(call(usbTree, "stage-rail-power", "tooltip"), "Power");
+  await click(usbTree, "stage-rail-power");
+  assert.deepEqual(world.execs.at(-1)[1].slice(-2), [usb.serial, "KEYCODE_POWER"]);
 });
 
 test("multi-mirror tabs: 28px serial-tagged tabs with status dot and Stop x, single Pop out, no duplicate title header", async () => {
