@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize } from "../frames.js";
+import { FRAME_RING_KEEP, createJpegSplitter, frameName, maxFrameSeq, parseJpegSize } from "../frames.js";
 import { extractH264Sps } from "./stream-android.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -134,7 +134,7 @@ function writeFrameAtomic(outDir, seq, jpeg, dims) {
   return file;
 }
 
-function createFrameRing(outDir, keep = 6) {
+function createFrameRing(outDir, keep = FRAME_RING_KEEP) {
   const ring = readdirSync(outDir).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
   return (file) => {
     ring.push(file);
@@ -342,7 +342,7 @@ async function main() {
 
   const seqRef = { value: maxFrameSeq(readdirSync(opts.outDir)) };
   const dimsRef = { current: { width: 1179, height: 2556 } };
-  const pushRing = createFrameRing(opts.outDir, 6);
+  const pushRing = createFrameRing(opts.outDir, FRAME_RING_KEEP);
   const isStopping = () => stopping;
 
   if (!opts.sshTarget) {

@@ -6,6 +6,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  FRAME_RING_KEEP,
+  advanceFrameState,
+  markFrameRendered,
   createJpegSplitter,
   parseJpegSize,
   parseWmSize,
@@ -220,4 +223,79 @@ test("buildFfmpegArgs omits nobuffer, uses probesize 4096, q:v 6, low_delay, and
   assert.ok(hwIdx >= 0 && hw[hwIdx + 1] === "videotoolbox");
   assert.ok(hwIdx < fmtIdx && hw[fmtIdx + 1] === "h264");
   assert.equal(typeof hasVideoToolbox({ PATH: "" }), "boolean");
+});
+
+test("FRAME_RING_KEEP keeps at least 90 frames (1.5s at 60fps)", () => {
+  assert.equal(FRAME_RING_KEEP, 90);
+});
+
+test("advanceFrameState + markFrameRendered keep stableFrame pinned when render does not run", () => {
+  // Frame 1 arrives and is rendered -> starts warming
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, 1000, { warmMs: 120 });
+  assert.equal(s.stableFrame, null);
+  assert.equal(s.warmingFrame, null);
+  assert.equal(s.renderedAt, null);
+
+  markFrameRendered(s, 1005);
+  assert.equal(s.renderedAt, 1005);
+  assert.equal(s.warmingFrame, "f-000001.jpg");
+  assert.equal(s.warmingAt, 1005);
+
+  // Frame 2 arrives before warmMs -> does not promote, keeps f-000001.jpg warming
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1050 }, 1050, { warmMs: 120 });
+  assert.equal(s.stableFrame, null);
+  assert.equal(s.warmingFrame, "f-000001.jpg");
+  assert.equal(s.warmingAt, 1005);
+  assert.equal(s.renderedAt, null);
+
+  // Rendering frame 2 must not overwrite the in-flight warmingFrame
+  markFrameRendered(s, 1055);
+  assert.equal(s.renderedAt, 1055);
+  assert.equal(s.warmingFrame, "f-000001.jpg");
+  assert.equal(s.warmingAt, 1005);
+
+  // Frame 3 arrives after warmMs (>= 120ms since 1005) -> promotes f-000001.jpg to stableFrame
+  s = advanceFrameState(s, { frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1130 }, 1130, { warmMs: 120 });
+  assert.equal(s.stableFrame, "f-000001.jpg");
+  assert.equal(s.warmingFrame, null);
+  assert.equal(s.warmingAt, null);
+  assert.equal(s.frame, "f-000003.jpg");
+  assert.equal(s.renderedAt, null);
+
+  // Window goes behind another window: render() stops running while pollFrame runs repeatedly
+  for (let seq = 4; seq <= 20; seq++) {
+    s = advanceFrameState(
+      s,
+      { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1130 + seq * 100 },
+      1130 + seq * 100,
+      { warmMs: 180 },
+    );
+  }
+  assert.equal(s.stableFrame, "f-000001.jpg", "undecoded frames never overwrite stableFrame");
+  assert.equal(s.warmingFrame, null);
+  assert.equal(s.frame, "f-000020.jpg");
+});
+
+test("advanceFrameState discards stale warmingFrame beyond ringKeep and preserves state on same-frame metadata updates", () => {
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, 1000, { warmMs: 120, ringKeep: 90 });
+  markFrameRendered(s, 1000);
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1150 }, 1150, { warmMs: 120, ringKeep: 90 });
+  assert.equal(s.stableFrame, "f-000001.jpg");
+
+  // Same frame with updated metadata keeps stable/warming/renderedAt intact
+  markFrameRendered(s, 1160);
+  const same = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 720, deviceHeight: 1600, ctrlReady: true, at: 1170 }, 1170, { warmMs: 120, ringKeep: 90 });
+  assert.equal(same.stableFrame, "f-000001.jpg");
+  assert.equal(same.warmingFrame, "f-000002.jpg");
+  assert.equal(same.warmingAt, 1160);
+  assert.equal(same.renderedAt, 1160);
+  assert.equal(same.deviceWidth, 720);
+  assert.equal(same.ctrlReady, true);
+
+  // Jump >= ringKeep frames ahead -> warmingFrame (f-000002.jpg) is stale and must be discarded, not promoted
+  const jumped = advanceFrameState(same, { frame: "f-000095.jpg", deviceWidth: 720, deviceHeight: 1600, at: 2000 }, 2000, { warmMs: 120, ringKeep: 90 });
+  assert.equal(jumped.stableFrame, "f-000001.jpg", "stale warmingFrame is not promoted");
+  assert.equal(jumped.warmingFrame, null);
+  assert.equal(jumped.warmingAt, null);
+  assert.equal(jumped.frame, "f-000095.jpg");
 });

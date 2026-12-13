@@ -249,6 +249,12 @@ private final class StreamOutputHandler: NSObject, SCStreamOutput, SCStreamDeleg
 
   func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
     guard type == .screen else { return }
+    guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+          let statusRaw = attachments.first?[.status] as? Int,
+          let status = SCFrameStatus(rawValue: statusRaw),
+          status == .complete else {
+      return
+    }
     encoder.encode(sampleBuffer: sampleBuffer)
   }
 

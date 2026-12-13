@@ -335,40 +335,113 @@ test("staged device row never renders duplicate controls; non-staged mirror row 
   assert.deepEqual(texts(byId(tree, `mirror-${simKey}`)), ["View"]);
 });
 
-test("double-buffered stage renders prevFrame under current frame to avoid decode flicker", async () => {
+test("triple-layered stage warms frames before promoting stableFrame to avoid decode flicker", async () => {
   const view = setup();
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
   const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
   await click(draw(view), `mirror-${key}`);
 
-  // Frame 1: only stage-image renders, no stage-image-prev yet
-  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
-  await view.pollFrame(view.activeMirror(), fakeCx());
-  let tree = draw(view);
-  assert.equal(byId(tree, "stage-image-prev"), null);
-  assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
-  assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
+  const realNow = Date.now;
+  let now = 10000;
+  Date.now = () => now;
+  try {
+    // Frame 1: only stage-image renders; render() marks f-000001.jpg as warming
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    let tree = draw(view);
+    assert.equal(byId(tree, "stage-image-prev"), null);
+    assert.equal(byId(tree, "stage-image-warm"), null);
+    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+    assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
 
-  // Frame 2: stage-image-prev (f-000001.jpg) and stage-image (f-000002.jpg) are both stacked
-  world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1065 }));
-  await view.pollFrame(view.activeMirror(), fakeCx());
-  tree = draw(view);
-  const prevImg = byId(tree, "stage-image-prev");
-  const curImg = byId(tree, "stage-image");
-  assert.ok(prevImg, "previous frame renders underneath");
-  assert.ok(curImg, "current frame renders on top");
-  assert.equal(prevImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
-  assert.equal(curImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
-  assert.ok(prevImg.calls.some(([k]) => k === "absolute"));
-  assert.ok(curImg.calls.some(([k]) => k === "absolute"));
+    // Frame 2 (before warmMs): f-000001.jpg stays underneath as stage-image-warm while f-000002.jpg is on top
+    now += 30;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    tree = draw(view);
+    assert.equal(byId(tree, "stage-image-prev"), null);
+    assert.equal(byId(tree, "stage-image-warm").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
 
-  // Frame 3: prev advances to f-000002.jpg, current to f-000003.jpg
-  world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1130 }));
-  await view.pollFrame(view.activeMirror(), fakeCx());
-  tree = draw(view);
-  assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
-  assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
+    // Frame 3 (after warmMs >= 120ms): f-000001.jpg promotes to stage-image-prev; render() starts warming f-000003.jpg
+    now += 120;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    tree = draw(view);
+    const prevImg = byId(tree, "stage-image-prev");
+    const curImg = byId(tree, "stage-image");
+    assert.ok(prevImg, "stable frame renders underneath");
+    assert.equal(byId(tree, "stage-image-warm"), null);
+    assert.equal(prevImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+    assert.equal(curImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
+    assert.ok(prevImg.calls.some(([k]) => k === "absolute"));
+    assert.ok(curImg.calls.some(([k]) => k === "absolute"));
+
+    // Frame 4 (before warmMs): all three layers stack (prev=f-1, warm=f-3, current=f-4)
+    now += 30;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    tree = draw(view);
+    assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+    assert.equal(byId(tree, "stage-image-warm").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
+    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("inactive window throttles frame polling to 100ms, uses 180ms warm window, and preserves stableFrame without render", async () => {
+  const view = setup();
+  const key = deviceKey(null, "emulator-5554");
+  const dirKey = frameDirKey(null, "emulator-5554");
+  const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
+  await click(draw(view), `mirror-${key}`);
+
+  world.window = { visible: true, active: true };
+  assert.equal(view.framePollInterval(), 16);
+  world.window = { visible: true, active: false };
+  assert.equal(view.framePollInterval(), 100);
+
+  const realNow = Date.now;
+  let now = 20000;
+  Date.now = () => now;
+  try {
+    // Establish stableFrame while active
+    world.window = { visible: true, active: true };
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    draw(view);
+
+    now += 130;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    draw(view); // f-000001.jpg is now stableFrame, f-000002.jpg starts warming at 20130
+
+    // Window moves behind another window (active: false): 150ms is < 180ms inactive warmMs
+    world.window = { visible: true, active: false };
+    now += 150;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg", "does not promote before 180ms when inactive");
+
+    // Once >= 180ms elapses, f-000002.jpg promotes to stableFrame; subsequent polls without render keep stableFrame pinned
+    now += 40;
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
+    assert.equal(view.frames.get(key)?.stableFrame, "f-000002.jpg");
+
+    for (let seq = 5; seq <= 12; seq++) {
+      now += 100;
+      world.files.set(metaPath, JSON.stringify({ frame: `f-${String(seq).padStart(6, "0")}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: now }));
+      await view.pollFrame(view.activeMirror(), fakeCx());
+    }
+    const tree = draw(view);
+    assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
+    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize and KICK, and preserves frames during transition", async () => {

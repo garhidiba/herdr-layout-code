@@ -2,6 +2,7 @@
 // JPEG SOI/EOI framing, SOF dimension parsing, wm size / scrcpy version parsing, frame naming, and retention.
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const FRAME_RING_KEEP = 90;
 
 // FNV-1a over UTF-8 bytes without TextEncoder (Herdr's QuickJS has none).
 export function fnv(text) {
@@ -132,4 +133,43 @@ export function pruneOldFrames(files, keep = 3, protect = null) {
   const frames = (files ?? []).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
   if (frames.length <= keep) return [];
   return frames.slice(0, frames.length - keep).filter((f) => f !== protect);
+}
+
+const frameSeq = (file) => {
+  const m = /^f-(\d+)\.jpg$/.exec(String(file ?? ""));
+  return m ? Number(m[1]) : null;
+};
+
+// Marks the current frame as delivered to GPUI's render pass and locks it as the warming candidate if none is active.
+export function markFrameRendered(state, now = Date.now()) {
+  if (!state?.frame) return state;
+  if (state.renderedAt == null) state.renderedAt = now;
+  if (!state.warmingFrame && state.frame !== state.stableFrame) {
+    state.warmingFrame = state.frame;
+    state.warmingAt = now;
+  }
+  return state;
+}
+
+// Advances frame display state without overwriting stableFrame/warmingFrame with undecoded frames.
+export function advanceFrameState(prev, parsed, now = Date.now(), { warmMs = 120, ringKeep = FRAME_RING_KEEP } = {}) {
+  let stableFrame = prev?.stableFrame ?? null;
+  let warmingFrame = prev?.warmingFrame ?? null;
+  let warmingAt = prev?.warmingAt ?? null;
+  if (prev && parsed.frame === prev.frame) {
+    return { ...parsed, stableFrame, warmingFrame, warmingAt, renderedAt: prev.renderedAt ?? null };
+  }
+  if (warmingFrame) {
+    const nextSeq = frameSeq(parsed.frame);
+    const warmSeq = frameSeq(warmingFrame);
+    if (nextSeq != null && warmSeq != null && nextSeq - warmSeq >= ringKeep) {
+      warmingFrame = null;
+      warmingAt = null;
+    } else if (warmingAt != null && now - warmingAt >= warmMs) {
+      stableFrame = warmingFrame;
+      warmingFrame = null;
+      warmingAt = null;
+    }
+  }
+  return { ...parsed, stableFrame, warmingFrame, warmingAt, renderedAt: null };
 }

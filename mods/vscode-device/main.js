@@ -14,7 +14,7 @@ import { exec, hc, run, notify, shared, setShared, spaces, layout, theme, props,
 import { createWatcher, stopMirror, STATE, MIRRORS, FOCUS, KICK, COLUMN, PASS_MS } from "./watch.js";
 import { deviceKey, deviceName, deviceKind, stateNote, isReady } from "./devices.js";
 import { mirrorReach, popoutArgv, popoutName, hcRunArgs, parseTunnel, fnv } from "./remote.js";
-import { frameDirKey, frameRelPath } from "./frames.js";
+import { frameDirKey, frameRelPath, advanceFrameState, markFrameRendered } from "./frames.js";
 import { fitStageSize, targetMaxSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "./pointer.js";
 import { keyCommand, powerCommand, rotateCommand, screenshotCommand, shotName, linkCommand, logArgv, simulatorCommand,
   tapCommand, swipeCommand, REDUCE_MOTION } from "./actions.js";
@@ -29,6 +29,9 @@ const ACTIONS_H = 78;
 // Android's six action buttons wrap onto a second line below this column width (px); the card grows by one line.
 const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
 const FRAME_POLL_MS = 16;
+const FRAME_POLL_INACTIVE_MS = 100;
+const FRAME_WARM_MS = 120;
+const FRAME_WARM_INACTIVE_MS = 180;
 const MOVE_THROTTLE_MS = 25;
 const SCROLL_THROTTLE_MS = 60;
 const ANDROID_KEYCODES = { home: 3, back: 4, recents: 187, power: 26, "vol-up": 24, "vol-down": 25 };
@@ -94,7 +97,7 @@ export default class Devices extends View {
     this.listDrag = null;              // { axis: "x" | "y", start, orig } while dragging list sash
     this.width = null;
     this.height = null;
-    this.frames = new Map();           // deviceKey -> { frame, prevFrame, deviceWidth, deviceHeight, at }
+    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, renderedAt, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
     this.screenBounds = null;          // cached stage-hit bounds for move/release fallback
     this.lastMoveAt = 0;               // pointer move throttle timestamp
@@ -127,13 +130,17 @@ export default class Devices extends View {
           continue;
         }
         await this.pollFrame(m, cx);
-        await cx.sleep(FRAME_POLL_MS);
+        await cx.sleep(this.framePollInterval());
       }
     });
   }
 
   close() {
     return this.watch?.close();
+  }
+
+  framePollInterval() {
+    return window()?.active === false ? FRAME_POLL_INACTIVE_MS : FRAME_POLL_MS;
   }
 
   shouldPoll(m = this.activeMirror()) {
@@ -209,8 +216,8 @@ export default class Devices extends View {
     if (!parsed?.frame) return;
     const prev = this.frames.get(key);
     if (prev?.frame !== parsed.frame || prev?.deviceWidth !== parsed.deviceWidth || prev?.deviceHeight !== parsed.deviceHeight || prev?.ctrlReady !== parsed.ctrlReady) {
-      const prevFrame = prev?.frame && prev.frame !== parsed.frame ? prev.frame : (prev?.prevFrame ?? null);
-      this.frames.set(key, { ...parsed, prevFrame });
+      const warmMs = window()?.active === false ? FRAME_WARM_INACTIVE_MS : FRAME_WARM_MS;
+      this.frames.set(key, advanceFrameState(prev, parsed, Date.now(), { warmMs }));
       cx.notify();
     }
   }
@@ -400,9 +407,11 @@ export default class Devices extends View {
           .child(popoutBtn)
         : null;
 
+      if (live && meta) markFrameRendered(meta, Date.now());
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
         .rounded(8).overflow_hidden().bg("#111318").border_1().border_color(t.border)
-        .when(live && Boolean(meta?.prevFrame), el => el.child(image(frameRelPath(dirKey, meta.prevFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))
+        .when(live && Boolean(meta?.stableFrame) && meta.stableFrame !== meta.frame, el => el.child(image(frameRelPath(dirKey, meta.stableFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))
+        .when(live && Boolean(meta?.warmingFrame) && meta.warmingFrame !== meta.frame && meta.warmingFrame !== meta.stableFrame, el => el.child(image(frameRelPath(dirKey, meta.warmingFrame)).id("stage-image-warm").absolute().left(0).top(0).size_full()))
         .when(live, el => el.child(image(frameRelPath(dirKey, meta.frame)).id("stage-image").absolute().left(0).top(0).size_full()))
         .when(!live, el => el.child(div().text_size(12).text_color(t.dim)
           .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))

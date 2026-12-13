@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize } from "../frames.js";
+import { FRAME_RING_KEEP, createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize } from "../frames.js";
 import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
@@ -282,7 +282,7 @@ async function main() {
   if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlReady: true })) {
     seq += 1;
     writtenFrames.push(frameName(seq));
-    while (writtenFrames.length > 6) {
+    while (writtenFrames.length > FRAME_RING_KEEP) {
       const old = writtenFrames.shift();
       try { unlinkSync(join(opts.outDir, old)); } catch {}
     }
@@ -382,7 +382,7 @@ async function main() {
       seq += 1;
       const file = writeFrameAtomic(opts.outDir, seq, jpeg, dims, true);
       writtenFrames.push(file);
-      while (writtenFrames.length > 6) {
+      while (writtenFrames.length > FRAME_RING_KEEP) {
         const old = writtenFrames.shift();
         if (old !== file) {
           try { unlinkSync(join(opts.outDir, old)); } catch {}
