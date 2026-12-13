@@ -217,3 +217,42 @@ test("after initial adoption with no mirrors wanted or running, subsequent passe
   const lsCallsAfterIdle = w.calls.filter(c => c[0] === "ls").length;
   assert.equal(lsCallsAfterIdle, 1);
 });
+
+test("missing dependencies are re-checked on subsequent passes until all are available", async () => {
+  let depsCalls = 0;
+  let depsStdout = "ffmpeg=0\nscrcpy=0\nserver=0\n";
+  const shared = new Map();
+  const io = {
+    exec: async (_cmd, args) => {
+      if (args?.[1]?.includes("command -v ffmpeg")) {
+        depsCalls += 1;
+        return { code: 0, stdout: depsStdout, stderr: "" };
+      }
+      return { code: 0, stdout: `${adbOut([])}@@end\n`, stderr: "" };
+    },
+    hc: async (args) => {
+      if (args[0] === "machine") return { code: 0, stdout: JSON.stringify({ machines: [] }), stderr: "" };
+      if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" };
+      return { code: 1, stdout: "", stderr: "" };
+    },
+    run: () => {},
+    notify: () => {},
+    shared: (k) => shared.get(k),
+    setShared: (k, v) => shared.set(k, v),
+    appHome: () => "/tmp/herdr-home",
+    readSettings: async () => "{}",
+  };
+  const watcher = createWatcher(io);
+
+  await watcher.pass(null, false);
+  assert.equal(depsCalls, 1);
+  assert.deepEqual(shared.get(STATE).deps, { ffmpeg: false, scrcpy: false, scrcpyServer: false });
+
+  depsStdout = "ffmpeg=1\nscrcpy=1\nserver=1\n";
+  await watcher.pass(null, false);
+  assert.equal(depsCalls, 2);
+  assert.deepEqual(shared.get(STATE).deps, { ffmpeg: true, scrcpy: true, scrcpyServer: true });
+
+  await watcher.pass(null, false);
+  assert.equal(depsCalls, 2);
+});

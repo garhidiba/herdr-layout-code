@@ -40,6 +40,7 @@ export function machineList(rows) {
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const depsReady = (d) => Boolean(d && d.ffmpeg && d.scrcpy && d.scrcpyServer);
 
 // io: { exec, hc, run, notify, shared, setShared, readSettings: async () => text }. Returns { pass(active, shown),
 // command(text, active), hidden(), close() }; `active` is the shown space's machine (null: this computer), `shown`
@@ -121,7 +122,7 @@ export function createWatcher(io) {
     busy = true;
     try {
       const now = Date.now();
-      if (deps === null) {
+      if (!depsReady(deps)) {
         deps = await io.exec(...DEPS_CHECK).then(r => (r.code === 0 ? parseDepsCheck(r.stdout) : null), () => null);
       }
       const rows = (await json(["machine", "ls", "--json"]))?.machines ?? [];
