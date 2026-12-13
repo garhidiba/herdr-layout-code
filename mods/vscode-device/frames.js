@@ -135,41 +135,53 @@ export function pruneOldFrames(files, keep = 3, protect = null) {
   return frames.slice(0, frames.length - keep).filter((f) => f !== protect);
 }
 
-const frameSeq = (file) => {
+export const frameSeq = (file) => {
   const m = /^f-(\d+)\.jpg$/.exec(String(file ?? ""));
   return m ? Number(m[1]) : null;
 };
 
-// Marks the current frame as delivered to GPUI's render pass and locks it as the warming candidate if none is active.
-export function markFrameRendered(state, now = Date.now()) {
+function isFrameStale(file, nextSeq, ringKeep) {
+  if (!file || nextSeq == null) return false;
+  const seq = frameSeq(file);
+  return seq != null && (nextSeq < seq || nextSeq - seq >= ringKeep);
+}
+
+// Marks the current frame as delivered to GPUI's render pass; locks it as the warming candidate if none is active,
+// or marks an existing warming candidate ready for promotion once warmMs has elapsed by a subsequent render().
+export function markFrameRendered(state, now = Date.now(), { warmMs = 120 } = {}) {
   if (!state?.frame) return state;
-  if (state.renderedAt == null) state.renderedAt = now;
   if (!state.warmingFrame && state.frame !== state.stableFrame) {
     state.warmingFrame = state.frame;
     state.warmingAt = now;
+    state.warmReady = false;
+  } else if (state.warmingFrame && state.warmingAt != null && now - state.warmingAt >= warmMs) {
+    state.warmReady = true;
   }
   return state;
 }
 
 // Advances frame display state without overwriting stableFrame/warmingFrame with undecoded frames.
-export function advanceFrameState(prev, parsed, now = Date.now(), { warmMs = 120, ringKeep = FRAME_RING_KEEP } = {}) {
+export function advanceFrameState(prev, parsed, { ringKeep = FRAME_RING_KEEP } = {}) {
   let stableFrame = prev?.stableFrame ?? null;
   let warmingFrame = prev?.warmingFrame ?? null;
   let warmingAt = prev?.warmingAt ?? null;
+  let warmReady = Boolean(prev?.warmReady);
   if (prev && parsed.frame === prev.frame) {
-    return { ...parsed, stableFrame, warmingFrame, warmingAt, renderedAt: prev.renderedAt ?? null };
+    return { ...parsed, stableFrame, warmingFrame, warmingAt, warmReady };
   }
-  if (warmingFrame) {
-    const nextSeq = frameSeq(parsed.frame);
-    const warmSeq = frameSeq(warmingFrame);
-    if (nextSeq != null && warmSeq != null && nextSeq - warmSeq >= ringKeep) {
-      warmingFrame = null;
-      warmingAt = null;
-    } else if (warmingAt != null && now - warmingAt >= warmMs) {
-      stableFrame = warmingFrame;
-      warmingFrame = null;
-      warmingAt = null;
-    }
+  const nextSeq = frameSeq(parsed.frame);
+  if (isFrameStale(stableFrame, nextSeq, ringKeep)) {
+    stableFrame = null;
   }
-  return { ...parsed, stableFrame, warmingFrame, warmingAt, renderedAt: null };
+  if (isFrameStale(warmingFrame, nextSeq, ringKeep)) {
+    warmingFrame = null;
+    warmingAt = null;
+    warmReady = false;
+  } else if (warmingFrame && warmReady) {
+    stableFrame = warmingFrame;
+    warmingFrame = null;
+    warmingAt = null;
+    warmReady = false;
+  }
+  return { ...parsed, stableFrame, warmingFrame, warmingAt, warmReady };
 }

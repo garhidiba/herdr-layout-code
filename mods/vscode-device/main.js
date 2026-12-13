@@ -97,7 +97,7 @@ export default class Devices extends View {
     this.listDrag = null;              // { axis: "x" | "y", start, orig } while dragging list sash
     this.width = null;
     this.height = null;
-    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, renderedAt, deviceWidth, deviceHeight, at }
+    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, warmReady, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
     this.screenBounds = null;          // cached stage-hit bounds for move/release fallback
     this.lastMoveAt = 0;               // pointer move throttle timestamp
@@ -130,7 +130,7 @@ export default class Devices extends View {
           continue;
         }
         await this.pollFrame(m, cx);
-        await cx.sleep(this.framePollInterval());
+        await cx.sleep(this.framePollPolicy().pollMs);
       }
     });
   }
@@ -139,8 +139,10 @@ export default class Devices extends View {
     return this.watch?.close();
   }
 
-  framePollInterval() {
-    return window()?.active === false ? FRAME_POLL_INACTIVE_MS : FRAME_POLL_MS;
+  framePollPolicy() {
+    return window()?.active === false
+      ? { pollMs: FRAME_POLL_INACTIVE_MS, warmMs: FRAME_WARM_INACTIVE_MS }
+      : { pollMs: FRAME_POLL_MS, warmMs: FRAME_WARM_MS };
   }
 
   shouldPoll(m = this.activeMirror()) {
@@ -214,10 +216,10 @@ export default class Devices extends View {
     let parsed;
     try { parsed = JSON.parse(raw); } catch { return; }
     if (!parsed?.frame) return;
+    if (!(shared(MIRRORS) ?? []).some(w => w.machine === mirror.machine && w.serial === mirror.serial)) return;
     const prev = this.frames.get(key);
     if (prev?.frame !== parsed.frame || prev?.deviceWidth !== parsed.deviceWidth || prev?.deviceHeight !== parsed.deviceHeight || prev?.ctrlReady !== parsed.ctrlReady) {
-      const warmMs = window()?.active === false ? FRAME_WARM_INACTIVE_MS : FRAME_WARM_MS;
-      this.frames.set(key, advanceFrameState(prev, parsed, Date.now(), { warmMs }));
+      this.frames.set(key, advanceFrameState(prev, parsed));
       cx.notify();
     }
   }
@@ -407,7 +409,7 @@ export default class Devices extends View {
           .child(popoutBtn)
         : null;
 
-      if (live && meta) markFrameRendered(meta, Date.now());
+      if (live && meta) markFrameRendered(meta, Date.now(), { warmMs: this.framePollPolicy().warmMs });
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
         .rounded(8).overflow_hidden().bg("#111318").border_1().border_color(t.border)
         .when(live && Boolean(meta?.stableFrame) && meta.stableFrame !== meta.frame, el => el.child(image(frameRelPath(dirKey, meta.stableFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { FRAME_RING_KEEP, createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize } from "../frames.js";
+import { FRAME_RING_KEEP, createJpegSplitter, frameName, frameSeq, maxFrameSeq, parseJpegSize, parseScrcpyVersion, parseWmSize } from "../frames.js";
 import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
@@ -68,14 +68,14 @@ export function parseStreamHeader(hdr, version) {
   return { videoDims, payload: hdr.length > len ? hdr.subarray(len) : null };
 }
 
-// Extracts the first H.264 Annex-B SPS NAL unit (type 7) as hex, or null if none is present in `buf`.
+// Extracts the first complete H.264 Annex-B SPS NAL unit (type 7) as hex, or null if absent or truncated.
 export function extractH264Sps(buf) {
   if (!buf || buf.length < 5) return null;
   const findStart = (from) => {
-    for (let i = from; i + 3 < buf.length; i++) {
+    for (let i = from; i + 2 < buf.length; i++) {
       if (buf[i] === 0 && buf[i + 1] === 0) {
         if (buf[i + 2] === 1) return { pos: i, len: 3 };
-        if (buf[i + 2] === 0 && buf[i + 3] === 1) return { pos: i, len: 4 };
+        if (i + 3 < buf.length && buf[i + 2] === 0 && buf[i + 3] === 1) return { pos: i, len: 4 };
       }
     }
     return null;
@@ -85,9 +85,9 @@ export function extractH264Sps(buf) {
     const nalStart = sc.pos + sc.len;
     if (nalStart >= buf.length) return null;
     const next = findStart(nalStart);
-    const nalEnd = next ? next.pos : buf.length;
-    if ((buf[nalStart] & 0x1f) === 7 && nalEnd > nalStart) {
-      return Buffer.from(buf.subarray(nalStart, nalEnd)).toString("hex");
+    if ((buf[nalStart] & 0x1f) === 7) {
+      if (!next || next.pos <= nalStart) return null;
+      return Buffer.from(buf.subarray(nalStart, next.pos)).toString("hex");
     }
     sc = next;
   }
@@ -276,15 +276,20 @@ async function main() {
   process.on("SIGINT", () => exitClean(0));
   process.on("exit", cleanup);
 
-  const existingFrames = readdirSync(opts.outDir).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
+  const existingFrames = readdirSync(opts.outDir)
+    .filter((f) => /^f-\d+\.jpg$/.test(f))
+    .sort((a, b) => (frameSeq(a) ?? 0) - (frameSeq(b) ?? 0));
   let seq = maxFrameSeq(existingFrames);
   const writtenFrames = [...existingFrames];
   if (captureInitialFrame({ serial: opts.serial, outDir: opts.outDir, maxSize: opts.maxSize, dims, env, seq: seq + 1, ctrlReady: true })) {
     seq += 1;
-    writtenFrames.push(frameName(seq));
+    const file = frameName(seq);
+    writtenFrames.push(file);
     while (writtenFrames.length > FRAME_RING_KEEP) {
       const old = writtenFrames.shift();
-      try { unlinkSync(join(opts.outDir, old)); } catch {}
+      if (old !== file) {
+        try { unlinkSync(join(opts.outDir, old)); } catch {}
+      }
     }
   }
 

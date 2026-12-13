@@ -364,8 +364,9 @@ test("triple-layered stage warms frames before promoting stableFrame to avoid de
     assert.equal(byId(tree, "stage-image-warm").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
     assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
 
-    // Frame 3 (after warmMs >= 120ms): f-000001.jpg promotes to stage-image-prev; render() starts warming f-000003.jpg
+    // Render runs again after warmMs >= 120ms -> marks f-000001.jpg warmReady; Frame 3 then promotes it to stage-image-prev
     now += 120;
+    draw(view);
     world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     tree = draw(view);
@@ -391,7 +392,7 @@ test("triple-layered stage warms frames before promoting stableFrame to avoid de
   }
 });
 
-test("inactive window throttles frame polling to 100ms, uses 180ms warm window, and preserves stableFrame without render", async () => {
+test("inactive window throttles frame polling to 100ms, requires render after 180ms warm window, preserves stableFrame without render, and ignores pollFrame after Stop", async () => {
   const view = setup();
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
@@ -399,21 +400,22 @@ test("inactive window throttles frame polling to 100ms, uses 180ms warm window, 
   await click(draw(view), `mirror-${key}`);
 
   world.window = { visible: true, active: true };
-  assert.equal(view.framePollInterval(), 16);
+  assert.deepEqual(view.framePollPolicy(), { pollMs: 16, warmMs: 120 });
   world.window = { visible: true, active: false };
-  assert.equal(view.framePollInterval(), 100);
+  assert.deepEqual(view.framePollPolicy(), { pollMs: 100, warmMs: 180 });
 
   const realNow = Date.now;
   let now = 20000;
   Date.now = () => now;
   try {
-    // Establish stableFrame while active
+    // Establish stableFrame while active (render before + render after 120ms -> promote on next frame)
     world.window = { visible: true, active: true };
     world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     draw(view);
 
     now += 130;
+    draw(view);
     world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     draw(view); // f-000001.jpg is now stableFrame, f-000002.jpg starts warming at 20130
@@ -421,17 +423,24 @@ test("inactive window throttles frame polling to 100ms, uses 180ms warm window, 
     // Window moves behind another window (active: false): 150ms is < 180ms inactive warmMs
     world.window = { visible: true, active: false };
     now += 150;
+    draw(view);
     world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg", "does not promote before 180ms when inactive");
 
-    // Once >= 180ms elapses, f-000002.jpg promotes to stableFrame; subsequent polls without render keep stableFrame pinned
+    // Wall-clock passes >= 180ms WITHOUT render() -> still must NOT promote
     now += 40;
     world.files.set(metaPath, JSON.stringify({ frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
+    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg", "wall-clock alone does not promote without render()");
+
+    // Once render() runs after >= 180ms, next pollFrame promotes f-000002.jpg; subsequent polls without render keep it pinned
+    draw(view);
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000005.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    await view.pollFrame(view.activeMirror(), fakeCx());
     assert.equal(view.frames.get(key)?.stableFrame, "f-000002.jpg");
 
-    for (let seq = 5; seq <= 12; seq++) {
+    for (let seq = 6; seq <= 12; seq++) {
       now += 100;
       world.files.set(metaPath, JSON.stringify({ frame: `f-${String(seq).padStart(6, "0")}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: now }));
       await view.pollFrame(view.activeMirror(), fakeCx());
@@ -439,6 +448,16 @@ test("inactive window throttles frame polling to 100ms, uses 180ms warm window, 
     const tree = draw(view);
     assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
     assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`);
+
+    // Async race: pollFrame finishing after stopOne must not resurrect frames entry
+    const staleMirror = view.activeMirror();
+    await click(tree, "stage-stop");
+    assert.equal(view.frames.has(key), false);
+    const lateCx = fakeCx();
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000013.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now + 50 }));
+    await view.pollFrame(staleMirror, lateCx);
+    assert.equal(view.frames.has(key), false, "stopped mirror frame is not resurrected by late pollFrame");
+    assert.equal(lateCx.notified, 0);
   } finally {
     Date.now = realNow;
   }

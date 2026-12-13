@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FRAME_RING_KEEP,
+  frameSeq,
   advanceFrameState,
   markFrameRendered,
   createJpegSplitter,
@@ -195,12 +196,16 @@ test("streamHeaderLength and parseStreamHeader handle scrcpy v5 16-byte header, 
   assert.deepEqual([...p3.payload], [0x00, 0x00, 0x00, 0x01]);
 });
 
-test("extractH264Sps finds SPS NAL unit and detects orientation/resolution changes", () => {
+test("extractH264Sps finds SPS NAL unit, detects changes, handles 3-byte start codes, and rejects truncated SPS", () => {
   const spsPortrait = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a, 0x8d, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce]);
   const spsLandscape = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a, 0x99, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce]);
+  const sps3ByteTrailing = Buffer.from([0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a, 0x00, 0x00, 0x01]);
+  const spsTruncated = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a]);
   const idrOnly = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
   assert.equal(extractH264Sps(spsPortrait), "6742c02a8d");
   assert.equal(extractH264Sps(spsLandscape), "6742c02a99");
+  assert.equal(extractH264Sps(sps3ByteTrailing), "6742c02a");
+  assert.equal(extractH264Sps(spsTruncated), null);
   assert.notEqual(extractH264Sps(spsPortrait), extractH264Sps(spsLandscape));
   assert.equal(extractH264Sps(idrOnly), null);
 });
@@ -225,50 +230,52 @@ test("buildFfmpegArgs omits nobuffer, uses probesize 4096, q:v 6, low_delay, and
   assert.equal(typeof hasVideoToolbox({ PATH: "" }), "boolean");
 });
 
-test("FRAME_RING_KEEP keeps at least 90 frames (1.5s at 60fps)", () => {
-  assert.equal(FRAME_RING_KEEP, 90);
-});
-
-test("advanceFrameState + markFrameRendered keep stableFrame pinned when render does not run", () => {
-  // Frame 1 arrives and is rendered -> starts warming
-  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, 1000, { warmMs: 120 });
+test("advanceFrameState + markFrameRendered require render after warmMs to promote and keep stableFrame pinned without render", () => {
+  // Frame 1 arrives and is rendered -> starts warming (not yet warmReady)
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 });
   assert.equal(s.stableFrame, null);
   assert.equal(s.warmingFrame, null);
-  assert.equal(s.renderedAt, null);
+  assert.equal(s.warmReady, false);
 
-  markFrameRendered(s, 1005);
-  assert.equal(s.renderedAt, 1005);
+  markFrameRendered(s, 1005, { warmMs: 120 });
   assert.equal(s.warmingFrame, "f-000001.jpg");
   assert.equal(s.warmingAt, 1005);
+  assert.equal(s.warmReady, false);
 
   // Frame 2 arrives before warmMs -> does not promote, keeps f-000001.jpg warming
-  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1050 }, 1050, { warmMs: 120 });
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1050 });
   assert.equal(s.stableFrame, null);
   assert.equal(s.warmingFrame, "f-000001.jpg");
   assert.equal(s.warmingAt, 1005);
-  assert.equal(s.renderedAt, null);
+  assert.equal(s.warmReady, false);
 
-  // Rendering frame 2 must not overwrite the in-flight warmingFrame
-  markFrameRendered(s, 1055);
-  assert.equal(s.renderedAt, 1055);
+  // Rendering frame 2 before warmMs must not overwrite warmingFrame or mark warmReady
+  markFrameRendered(s, 1055, { warmMs: 120 });
   assert.equal(s.warmingFrame, "f-000001.jpg");
   assert.equal(s.warmingAt, 1005);
+  assert.equal(s.warmReady, false);
 
-  // Frame 3 arrives after warmMs (>= 120ms since 1005) -> promotes f-000001.jpg to stableFrame
-  s = advanceFrameState(s, { frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1130 }, 1130, { warmMs: 120 });
+  // Wall-clock passes >= warmMs WITHOUT render() running -> must NOT promote warmingFrame
+  s = advanceFrameState(s, { frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1500 });
+  assert.equal(s.stableFrame, null, "wall-clock alone never promotes without render()");
+  assert.equal(s.warmingFrame, "f-000001.jpg");
+  assert.equal(s.warmReady, false);
+
+  // Once render() actually runs after warmMs, warmReady flips true and next advance promotes
+  markFrameRendered(s, 1510, { warmMs: 120 });
+  assert.equal(s.warmReady, true);
+  s = advanceFrameState(s, { frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1530 });
   assert.equal(s.stableFrame, "f-000001.jpg");
   assert.equal(s.warmingFrame, null);
   assert.equal(s.warmingAt, null);
-  assert.equal(s.frame, "f-000003.jpg");
-  assert.equal(s.renderedAt, null);
+  assert.equal(s.warmReady, false);
+  assert.equal(s.frame, "f-000004.jpg");
 
   // Window goes behind another window: render() stops running while pollFrame runs repeatedly
-  for (let seq = 4; seq <= 20; seq++) {
+  for (let seq = 5; seq <= 20; seq++) {
     s = advanceFrameState(
       s,
-      { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1130 + seq * 100 },
-      1130 + seq * 100,
-      { warmMs: 180 },
+      { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1530 + seq * 100 },
     );
   }
   assert.equal(s.stableFrame, "f-000001.jpg", "undecoded frames never overwrite stableFrame");
@@ -276,26 +283,51 @@ test("advanceFrameState + markFrameRendered keep stableFrame pinned when render 
   assert.equal(s.frame, "f-000020.jpg");
 });
 
-test("advanceFrameState discards stale warmingFrame beyond ringKeep and preserves state on same-frame metadata updates", () => {
-  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, 1000, { warmMs: 120, ringKeep: 90 });
-  markFrameRendered(s, 1000);
-  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1150 }, 1150, { warmMs: 120, ringKeep: 90 });
+test("advanceFrameState expires stale stableFrame/warmingFrame beyond ringKeep and on sequence reset, and preserves state on same-frame metadata updates", () => {
+  assert.equal(frameSeq("f-000042.jpg"), 42);
+  assert.equal(frameSeq("f-1000000.jpg"), 1000000);
+  assert.equal(frameSeq("meta.json"), null);
+
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, { ringKeep: 90 });
+  markFrameRendered(s, 1000, { warmMs: 120 });
+  markFrameRendered(s, 1130, { warmMs: 120 });
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1150 }, { ringKeep: 90 });
   assert.equal(s.stableFrame, "f-000001.jpg");
 
-  // Same frame with updated metadata keeps stable/warming/renderedAt intact
-  markFrameRendered(s, 1160);
-  const same = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 720, deviceHeight: 1600, ctrlReady: true, at: 1170 }, 1170, { warmMs: 120, ringKeep: 90 });
+  // Same frame with updated metadata keeps stable/warming/warmReady intact
+  markFrameRendered(s, 1160, { warmMs: 120 });
+  const same = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 720, deviceHeight: 1600, ctrlReady: true, at: 1170 }, { ringKeep: 90 });
   assert.equal(same.stableFrame, "f-000001.jpg");
   assert.equal(same.warmingFrame, "f-000002.jpg");
   assert.equal(same.warmingAt, 1160);
-  assert.equal(same.renderedAt, 1160);
+  assert.equal(same.warmReady, false);
   assert.equal(same.deviceWidth, 720);
   assert.equal(same.ctrlReady, true);
 
-  // Jump >= ringKeep frames ahead -> warmingFrame (f-000002.jpg) is stale and must be discarded, not promoted
-  const jumped = advanceFrameState(same, { frame: "f-000095.jpg", deviceWidth: 720, deviceHeight: 1600, at: 2000 }, 2000, { warmMs: 120, ringKeep: 90 });
-  assert.equal(jumped.stableFrame, "f-000001.jpg", "stale warmingFrame is not promoted");
-  assert.equal(jumped.warmingFrame, null);
+  // Jump >= ringKeep frames ahead -> both stale stableFrame and stale warmingFrame are invalidated
+  markFrameRendered(same, 1300, { warmMs: 120 });
+  assert.equal(same.warmReady, true);
+  const jumped = advanceFrameState(same, { frame: "f-000095.jpg", deviceWidth: 720, deviceHeight: 1600, at: 2000 }, { ringKeep: 90 });
+  assert.equal(jumped.stableFrame, null, "stale stableFrame beyond ringKeep is invalidated");
+  assert.equal(jumped.warmingFrame, null, "stale warmingFrame beyond ringKeep is discarded, not promoted");
   assert.equal(jumped.warmingAt, null);
+  assert.equal(jumped.warmReady, false);
   assert.equal(jumped.frame, "f-000095.jpg");
+
+  // Stream restart sequence reset (f-000500.jpg -> f-000001.jpg) invalidates both stableFrame and warmingFrame
+  let r = advanceFrameState(undefined, { frame: "f-000500.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3000 }, { ringKeep: FRAME_RING_KEEP });
+  markFrameRendered(r, 3000, { warmMs: 120 });
+  markFrameRendered(r, 3150, { warmMs: 120 });
+  r = advanceFrameState(r, { frame: "f-000501.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3160 }, { ringKeep: FRAME_RING_KEEP });
+  markFrameRendered(r, 3170, { warmMs: 120 });
+  markFrameRendered(r, 3310, { warmMs: 120 });
+  assert.equal(r.stableFrame, "f-000500.jpg");
+  assert.equal(r.warmingFrame, "f-000501.jpg");
+  assert.equal(r.warmReady, true);
+
+  const reset = advanceFrameState(r, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3400 }, { ringKeep: FRAME_RING_KEEP });
+  assert.equal(reset.stableFrame, null, "sequence reset clears old session stableFrame");
+  assert.equal(reset.warmingFrame, null, "sequence reset clears old session warmingFrame");
+  assert.equal(reset.warmReady, false);
+  assert.equal(reset.frame, "f-000001.jpg");
 });

@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { FRAME_RING_KEEP, createJpegSplitter, frameName, maxFrameSeq, parseJpegSize } from "../frames.js";
+import { FRAME_RING_KEEP, createJpegSplitter, frameName, frameSeq, maxFrameSeq, parseJpegSize } from "../frames.js";
 import { extractH264Sps } from "./stream-android.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -135,7 +135,9 @@ function writeFrameAtomic(outDir, seq, jpeg, dims) {
 }
 
 function createFrameRing(outDir, keep = FRAME_RING_KEEP) {
-  const ring = readdirSync(outDir).filter((f) => /^f-\d+\.jpg$/.test(f)).sort();
+  const ring = readdirSync(outDir)
+    .filter((f) => /^f-\d+\.jpg$/.test(f))
+    .sort((a, b) => (frameSeq(a) ?? 0) - (frameSeq(b) ?? 0));
   return (file) => {
     ring.push(file);
     while (ring.length > keep) {
