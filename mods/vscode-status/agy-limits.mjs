@@ -41,15 +41,17 @@ export const isTokenExpired = (rec, now = Date.now()) =>
   rec?.expiryMs != null && rec.expiryMs <= now;
 
 function readToken() {
-  try {
-    const raw = execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 3000,
-    });
-    const parsed = parseKeychainPayload(raw);
-    if (parsed?.accessToken) return parsed;
-  } catch {}
+  for (const account of ["antigravity-unified", "antigravity"]) {
+    try {
+      const raw = execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", account, "-w"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 3000,
+      });
+      const parsed = parseKeychainPayload(raw);
+      if (parsed?.accessToken) return parsed;
+    } catch {}
+  }
   try {
     const raw = fs.readFileSync(path.join(os.homedir(), ".gemini", "oauth_creds.json"), "utf8");
     const parsed = parseKeychainPayload(raw);
@@ -58,19 +60,53 @@ function readToken() {
   throw new Fail("agy credentials not found", 3);
 }
 
-// `agy models` runs agy's keyringAuth flow, refreshing the Keychain token without polluting cli.log.
-function refreshViaCli() {
+function agyExec(args, stdio) {
   const bin = process.env.AGY_BIN || "agy";
   const env = {
     ...process.env,
     PATH: `/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), ".local", "bin")}:${process.env.PATH || ""}`,
   };
-  execFileSync(bin, ["--log-file", "/dev/null", "models"], {
+  return execFileSync(bin, ["--log-file", "/dev/null", ...args], {
     encoding: "utf8",
     env,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio,
     timeout: REFRESH_TIMEOUT_MS,
   });
+}
+
+// `agy models` runs agy's keyringAuth flow, refreshing the Keychain token without polluting cli.log.
+function refreshViaCli() {
+  agyExec(["models"], ["ignore", "ignore", "pipe"]);
+}
+
+// Fallback when retrieveUserQuotaSummary is rejected (e.g. 403) but `agy usage --json` has all windows.
+export function parseCliUsageSummary(raw) {
+  const obj = JSON.parse(String(raw ?? ""));
+  const groups = obj?.command?.data?.groups;
+  if (!Array.isArray(groups) || !groups.length) return null;
+  return {
+    groups: groups.map((g) => ({
+      displayName: g?.name ?? null,
+      buckets: Array.isArray(g?.buckets)
+        ? g.buckets.map((b) => ({
+            bucketId: b?.id ?? null,
+            displayName: b?.name ?? null,
+            window: b?.window ?? null,
+            remainingFraction: b?.remaining_fraction,
+            resetTime: b?.reset_time ?? null,
+          }))
+        : [],
+    })),
+  };
+}
+
+function readSummaryViaCli() {
+  try {
+    const out = agyExec(["usage", "--json"], ["ignore", "pipe", "ignore"]);
+    return parseCliUsageSummary(out);
+  } catch {
+    return null;
+  }
 }
 
 const errorLine = (e) => String(e?.stderr || e?.message || e).trim().split("\n").pop() || "refresh failed";
@@ -125,6 +161,7 @@ export async function fetchQuota(deps = {}) {
   const load = deps.readToken ?? readToken;
   const refresh = deps.refreshToken ?? refreshViaCli;
   const query = deps.queryQuota ?? queryQuota;
+  const readCliSummary = deps.readCliSummary ?? readSummaryViaCli;
   const now = deps.now ?? Date.now;
 
   let rec = load();
@@ -140,8 +177,17 @@ export async function fetchQuota(deps = {}) {
     }
   }
 
+  const withFallback = async (accessToken) => {
+    const out = await query(accessToken);
+    if (out && !out.summary) {
+      const cliSummary = await readCliSummary();
+      if (cliSummary) return { ...out, summary: cliSummary };
+    }
+    return out;
+  };
+
   try {
-    return await query(rec.accessToken);
+    return await withFallback(rec.accessToken);
   } catch (err) {
     if (err?.status === 401 && !refreshed) {
       try {
@@ -150,7 +196,7 @@ export async function fetchQuota(deps = {}) {
         throw new Fail(`${err.message} (token refresh failed: ${errorLine(e)})`, 2, 401);
       }
       const next = load();
-      if (next.accessToken !== rec.accessToken) return await query(next.accessToken);
+      if (next.accessToken !== rec.accessToken) return await withFallback(next.accessToken);
     }
     if (err?.status === 401 && refreshError) {
       throw new Fail(`${err.message} (token refresh failed: ${refreshError})`, 2, 401);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { agyWindows } from "../agy-windows.js";
 import { barWindows } from "../claude-windows.js";
-import { parseKeychainPayload, fetchQuota, queryQuota } from "../agy-limits.mjs";
+import { parseKeychainPayload, parseCliUsageSummary, fetchQuota, queryQuota } from "../agy-limits.mjs";
 import { refreshMinutesOf, refreshMsOf, usageConfigOf, filterProviderWindows } from "../refresh.js";
 
 const iso5h = "2026-11-19T12:05:12Z", sec5h = Date.parse(iso5h) / 1000;
@@ -173,6 +173,36 @@ test("fetchQuota skips refresh for a valid token and stops after one failed refr
       now: () => nowMs,
     }), (err) => err.code === 2 && /401/.test(err.message));
     assert.equal(refreshes, 1);
+  });
+});
+
+test("fetchQuota falls back to agy usage --json when retrieveUserQuotaSummary fails", async () => {
+  const nowMs = Date.parse("2026-11-21T17:00:00Z");
+  const cliJson = JSON.stringify({
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          { name: "Gemini Models", buckets: [{ id: "gemini-weekly", name: "Weekly", window: "weekly", remaining_fraction: 0.9, reset_time: isoWk }] },
+          { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", name: "Weekly", window: "weekly", remaining_fraction: 0.4, reset_time: isoWk }] },
+        ],
+      },
+    },
+  });
+  await withMockQuotaServer((url) => {
+    if (url.endsWith(":retrieveUserQuotaSummary")) return { status: 403, body: { error: { code: 403 } } };
+    return { status: 200, body: { models: { "gemini-2.5-pro": { quotaInfo: { remainingFraction: 1 } } } } };
+  }, async (base) => {
+    const out = await fetchQuota({
+      readToken: () => ({ accessToken: "valid-tok", expiryMs: nowMs + 1800_000 }),
+      queryQuota: (tok) => queryQuota(tok, base),
+      readCliSummary: () => parseCliUsageSummary(cliJson),
+      now: () => nowMs,
+    });
+    const wins = agyWindows(out);
+    assert.deepEqual(wins.map((w) => w.key), ["gemini-5h", "gemini-weekly", "3p-weekly"]);
+    assert.equal(Math.round(wins[1].used_percent), 10);
+    assert.equal(Math.round(wins[2].used_percent), 60);
   });
 });
 
