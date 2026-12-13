@@ -232,146 +232,65 @@ test("buildFfmpegArgs omits nobuffer, uses probesize 4096, q:v 6, low_delay, and
   assert.equal(typeof hasVideoToolbox({ PATH: "" }), "boolean");
 });
 
-test("advanceFrameState + markFrameRendered require render after warmMs to promote and keep stableFrame pinned without render", () => {
-  // Frame 1 arrives and is rendered -> starts warming (not yet warmReady)
+test("advanceFrameState + markFrameRendered keep rendered trail pinned without render and drop warming/stable fields", () => {
+  assert.equal(FRAME_TRAIL_MAX, 2);
+
   let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 });
-  assert.equal(s.stableFrame, null);
-  assert.equal(s.warmingFrame, null);
-  assert.equal(s.warmReady, false);
+  assert.equal(s.rendered, false);
+  assert.deepEqual(s.trail, []);
+  assert.equal("stableFrame" in s, false);
+  assert.equal("warmingFrame" in s, false);
+  assert.equal("warmingAt" in s, false);
+  assert.equal("warmReady" in s, false);
+  assert.deepEqual(visibleFrameLayers(s), ["f-000001.jpg"]);
 
-  markFrameRendered(s, 1005, { warmMs: 120 });
-  assert.equal(s.warmingFrame, "f-000001.jpg");
-  assert.equal(s.warmingAt, 1005);
-  assert.equal(s.warmReady, false);
+  markFrameRendered(s);
+  assert.equal(s.rendered, true);
 
-  // Frame 2 arrives before warmMs -> does not promote, keeps f-000001.jpg warming
-  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1050 });
-  assert.equal(s.stableFrame, null);
-  assert.equal(s.warmingFrame, "f-000001.jpg");
-  assert.equal(s.warmingAt, 1005);
-  assert.equal(s.warmReady, false);
+  // Frame 2 arrives after Frame 1 was rendered -> Frame 1 enters trail
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1016 });
+  assert.equal(s.rendered, false);
+  assert.deepEqual(s.trail, ["f-000001.jpg"]);
+  assert.deepEqual(visibleFrameLayers(s), ["f-000001.jpg", "f-000002.jpg"]);
 
-  // Rendering frame 2 before warmMs must not overwrite warmingFrame or mark warmReady
-  markFrameRendered(s, 1055, { warmMs: 120 });
-  assert.equal(s.warmingFrame, "f-000001.jpg");
-  assert.equal(s.warmingAt, 1005);
-  assert.equal(s.warmReady, false);
-
-  // Wall-clock passes >= warmMs WITHOUT render() running -> must NOT promote warmingFrame
-  s = advanceFrameState(s, { frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1500 });
-  assert.equal(s.stableFrame, null, "wall-clock alone never promotes without render()");
-  assert.equal(s.warmingFrame, "f-000001.jpg");
-  assert.equal(s.warmReady, false);
-
-  // Once render() actually runs after warmMs, warmReady flips true and next advance promotes
-  markFrameRendered(s, 1510, { warmMs: 120 });
-  assert.equal(s.warmReady, true);
-  s = advanceFrameState(s, { frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1530 });
-  assert.equal(s.stableFrame, "f-000001.jpg");
-  assert.equal(s.warmingFrame, null);
-  assert.equal(s.warmingAt, null);
-  assert.equal(s.warmReady, false);
-  assert.equal(s.frame, "f-000004.jpg");
-
-  // Window goes behind another window: render() stops running while pollFrame runs repeatedly
-  for (let seq = 5; seq <= 20; seq++) {
-    s = advanceFrameState(
-      s,
-      { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1530 + seq * 100 },
-    );
+  // Window render() pauses while pollFrame advances frames 3..20 -> unrendered frames never overwrite trail
+  for (let seq = 3; seq <= 20; seq++) {
+    s = advanceFrameState(s, { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1016 + seq * 16 });
   }
-  assert.equal(s.stableFrame, "f-000001.jpg", "undecoded frames never overwrite stableFrame");
-  assert.equal(s.warmingFrame, null);
+  assert.equal(s.rendered, false);
+  assert.deepEqual(s.trail, ["f-000001.jpg"], "unrendered frames never overwrite rendered trail");
   assert.equal(s.frame, "f-000020.jpg");
+  assert.deepEqual(visibleFrameLayers(s), ["f-000001.jpg", "f-000020.jpg"]);
 });
 
-test("advanceFrameState expires stale stableFrame/warmingFrame beyond ringKeep and on sequence reset, and preserves state on same-frame metadata updates", () => {
-  assert.equal(frameSeq("f-000042.jpg"), 42);
-  assert.equal(frameSeq("f-1000000.jpg"), 1000000);
-  assert.equal(frameSeq("meta.json"), null);
-
-  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, { ringKeep: 90 });
-  markFrameRendered(s, 1000, { warmMs: 120 });
-  markFrameRendered(s, 1130, { warmMs: 120 });
-  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1150 }, { ringKeep: 90 });
-  assert.equal(s.stableFrame, "f-000001.jpg");
-
-  // Same frame with updated metadata keeps stable/warming/warmReady intact
-  markFrameRendered(s, 1160, { warmMs: 120 });
-  const same = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 720, deviceHeight: 1600, ctrlReady: true, at: 1170 }, { ringKeep: 90 });
-  assert.equal(same.stableFrame, "f-000001.jpg");
-  assert.equal(same.warmingFrame, "f-000002.jpg");
-  assert.equal(same.warmingAt, 1160);
-  assert.equal(same.warmReady, false);
-  assert.equal(same.deviceWidth, 720);
-  assert.equal(same.ctrlReady, true);
-
-  // Jump >= ringKeep frames ahead -> both stale stableFrame and stale warmingFrame are invalidated
-  markFrameRendered(same, 1300, { warmMs: 120 });
-  assert.equal(same.warmReady, true);
-  const jumped = advanceFrameState(same, { frame: "f-000095.jpg", deviceWidth: 720, deviceHeight: 1600, at: 2000 }, { ringKeep: 90 });
-  assert.equal(jumped.stableFrame, null, "stale stableFrame beyond ringKeep is invalidated");
-  assert.equal(jumped.warmingFrame, null, "stale warmingFrame beyond ringKeep is discarded, not promoted");
-  assert.equal(jumped.warmingAt, null);
-  assert.equal(jumped.warmReady, false);
-  assert.equal(jumped.frame, "f-000095.jpg");
-
-  // Stream restart sequence reset (f-000500.jpg -> f-000001.jpg) invalidates both stableFrame and warmingFrame
-  let r = advanceFrameState(undefined, { frame: "f-000500.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3000 }, { ringKeep: FRAME_RING_KEEP });
-  markFrameRendered(r, 3000, { warmMs: 120 });
-  markFrameRendered(r, 3150, { warmMs: 120 });
-  r = advanceFrameState(r, { frame: "f-000501.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3160 }, { ringKeep: FRAME_RING_KEEP });
-  markFrameRendered(r, 3170, { warmMs: 120 });
-  markFrameRendered(r, 3310, { warmMs: 120 });
-  assert.equal(r.stableFrame, "f-000500.jpg");
-  assert.equal(r.warmingFrame, "f-000501.jpg");
-  assert.equal(r.warmReady, true);
-
-  const reset = advanceFrameState(r, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3400 }, { ringKeep: FRAME_RING_KEEP });
-  assert.equal(reset.stableFrame, null, "sequence reset clears old session stableFrame");
-  assert.equal(reset.warmingFrame, null, "sequence reset clears old session warmingFrame");
-  assert.equal(reset.warmReady, false);
-  assert.deepEqual(reset.trail, [], "sequence reset clears old session trail");
-  assert.equal(reset.frame, "f-000001.jpg");
-});
-
-test("advanceFrameState + visibleFrameLayers keep a monotonic rendered trail during continuous animation", () => {
-  assert.equal(FRAME_TRAIL_MAX, 3);
+test("advanceFrameState + visibleFrameLayers keep at most 3 monotonic layers during continuous 60fps animation", () => {
   let s;
   for (let seq = 1; seq <= 6; seq++) {
     s = advanceFrameState(s, { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1000 + seq * 16 });
     assert.equal(s.rendered, false);
-    markFrameRendered(s, 1000 + seq * 16, { warmMs: 120 });
+    markFrameRendered(s);
     assert.equal(s.rendered, true);
   }
-  assert.deepEqual(s.trail, ["f-000003.jpg", "f-000004.jpg", "f-000005.jpg"]);
-  assert.deepEqual(visibleFrameLayers(s), [
-    "f-000001.jpg",
-    "f-000003.jpg",
-    "f-000004.jpg",
-    "f-000005.jpg",
-    "f-000006.jpg",
-  ]);
+  assert.deepEqual(s.trail, ["f-000004.jpg", "f-000005.jpg"]);
+  assert.deepEqual(visibleFrameLayers(s), ["f-000004.jpg", "f-000005.jpg", "f-000006.jpg"]);
 
   // Same-frame metadata update preserves trail and rendered flag
-  const same = advanceFrameState(s, { frame: "f-000006.jpg", deviceWidth: 1080, deviceHeight: 2400, ctrlReady: true, at: 1200 });
-  assert.deepEqual(same.trail, ["f-000003.jpg", "f-000004.jpg", "f-000005.jpg"]);
+  const same = advanceFrameState(s, { frame: "f-000006.jpg", deviceWidth: 720, deviceHeight: 1600, ctrlReady: true, at: 1200 });
+  assert.deepEqual(same.trail, ["f-000004.jpg", "f-000005.jpg"]);
   assert.equal(same.rendered, true);
+  assert.equal(same.deviceWidth, 720);
+  assert.equal(same.ctrlReady, true);
 
   // Deduplication prefers higher/newer layers and collapses identical frames
   assert.deepEqual(
     visibleFrameLayers({
-      stableFrame: "f-000001.jpg",
-      warmingFrame: "f-000005.jpg",
-      trail: ["f-000007.jpg", "f-000008.jpg", "f-000009.jpg"],
-      frame: "f-000010.jpg",
+      trail: ["f-000001.jpg", "f-000002.jpg"],
+      frame: "f-000001.jpg",
     }),
-    ["f-000001.jpg", "f-000005.jpg", "f-000007.jpg", "f-000008.jpg", "f-000009.jpg", "f-000010.jpg"],
+    ["f-000002.jpg", "f-000001.jpg"],
   );
   assert.deepEqual(
     visibleFrameLayers({
-      stableFrame: "f-000001.jpg",
-      warmingFrame: "f-000001.jpg",
       trail: ["f-000001.jpg"],
       frame: "f-000001.jpg",
     }),
@@ -379,25 +298,31 @@ test("advanceFrameState + visibleFrameLayers keep a monotonic rendered trail dur
   );
 });
 
-test("unrendered frames do not pollute trail and ringKeep jump expires stale trail entries", () => {
-  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, { ringKeep: 90 });
-  markFrameRendered(s, 1000, { warmMs: 120 });
-  markFrameRendered(s, 1130, { warmMs: 120 });
-  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1140 }, { ringKeep: 90 });
-  assert.equal(s.stableFrame, "f-000001.jpg");
-  assert.deepEqual(s.trail, ["f-000001.jpg"]);
+test("advanceFrameState expires stale trail entries beyond ringKeep and on sequence reset", () => {
+  assert.equal(frameSeq("f-000042.jpg"), 42);
+  assert.equal(frameSeq("f-1000000.jpg"), 1000000);
+  assert.equal(frameSeq("meta.json"), null);
 
-  // Advance frames 3..10 without calling markFrameRendered() (inactive window)
-  for (let seq = 3; seq <= 10; seq++) {
-    s = advanceFrameState(s, { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1140 + seq * 100 }, { ringKeep: 90 });
-  }
-  assert.equal(s.stableFrame, "f-000001.jpg");
-  assert.deepEqual(s.trail, ["f-000001.jpg"], "unrendered frames never enter trail");
-  assert.deepEqual(visibleFrameLayers(s), ["f-000001.jpg", "f-000010.jpg"]);
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, { ringKeep: 90 });
+  markFrameRendered(s);
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1016 }, { ringKeep: 90 });
+  markFrameRendered(s);
+  assert.deepEqual(s.trail, ["f-000001.jpg"]);
 
   // Jump >= ringKeep expires stale trail entries
   const jumped = advanceFrameState(s, { frame: "f-000100.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 5000 }, { ringKeep: 90 });
-  assert.equal(jumped.stableFrame, null);
   assert.deepEqual(jumped.trail, [], "stale trail entries beyond ringKeep are removed");
   assert.deepEqual(visibleFrameLayers(jumped), ["f-000100.jpg"]);
+
+  // Stream restart sequence reset (f-000500.jpg -> f-000001.jpg) invalidates trail
+  let r = advanceFrameState(undefined, { frame: "f-000500.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3000 }, { ringKeep: FRAME_RING_KEEP });
+  markFrameRendered(r);
+  r = advanceFrameState(r, { frame: "f-000501.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3016 }, { ringKeep: FRAME_RING_KEEP });
+  markFrameRendered(r);
+  assert.deepEqual(r.trail, ["f-000500.jpg"]);
+
+  const reset = advanceFrameState(r, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 3400 }, { ringKeep: FRAME_RING_KEEP });
+  assert.deepEqual(reset.trail, [], "sequence reset clears old session trail");
+  assert.equal(reset.frame, "f-000001.jpg");
+  assert.deepEqual(visibleFrameLayers(reset), ["f-000001.jpg"]);
 });

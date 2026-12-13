@@ -3,7 +3,7 @@
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 export const FRAME_RING_KEEP = 90;
-export const FRAME_TRAIL_MAX = 3;
+export const FRAME_TRAIL_MAX = 2;
 
 // FNV-1a over UTF-8 bytes without TextEncoder (Herdr's QuickJS has none).
 export function fnv(text) {
@@ -147,31 +147,19 @@ function isFrameStale(file, nextSeq, ringKeep) {
   return seq != null && (nextSeq < seq || nextSeq - seq >= ringKeep);
 }
 
-// Marks the current frame as delivered to GPUI's render pass; locks it as the warming candidate if none is active,
-// or marks an existing warming candidate ready for promotion once warmMs has elapsed by a subsequent render().
-export function markFrameRendered(state, now = Date.now(), { warmMs = 120 } = {}) {
+// Marks the current frame as delivered to GPUI's render pass.
+export function markFrameRendered(state) {
   if (!state?.frame) return state;
   state.rendered = true;
-  if (!state.warmingFrame && state.frame !== state.stableFrame) {
-    state.warmingFrame = state.frame;
-    state.warmingAt = now;
-    state.warmReady = false;
-  } else if (state.warmingFrame && state.warmingAt != null && now - state.warmingAt >= warmMs) {
-    state.warmReady = true;
-  }
   return state;
 }
 
-// Advances frame display state without overwriting stableFrame/warmingFrame with undecoded frames,
-// while preserving a bounded monotonic trail of previously rendered frames underneath the newest frame.
+// Advances frame display state while preserving a bounded monotonic trail of previously rendered frames
+// underneath the newest frame (unrendered frames never overwrite the trail).
 export function advanceFrameState(prev, parsed, { ringKeep = FRAME_RING_KEEP, trailMax = FRAME_TRAIL_MAX } = {}) {
-  let stableFrame = prev?.stableFrame ?? null;
-  let warmingFrame = prev?.warmingFrame ?? null;
-  let warmingAt = prev?.warmingAt ?? null;
-  let warmReady = Boolean(prev?.warmReady);
   if (prev && parsed.frame === prev.frame) {
     const trail = Array.isArray(prev.trail) ? prev.trail.slice() : [];
-    return { ...parsed, stableFrame, warmingFrame, warmingAt, warmReady, trail, rendered: Boolean(prev.rendered) };
+    return { ...parsed, trail, rendered: Boolean(prev.rendered) };
   }
   const nextSeq = frameSeq(parsed.frame);
   let trail = (prev?.trail ?? []).filter((f) => f && f !== parsed.frame && !isFrameStale(f, nextSeq, ringKeep));
@@ -182,25 +170,12 @@ export function advanceFrameState(prev, parsed, { ringKeep = FRAME_RING_KEEP, tr
   if (trail.length > trailMax) {
     trail = trailMax > 0 ? trail.slice(-trailMax) : [];
   }
-  if (isFrameStale(stableFrame, nextSeq, ringKeep)) {
-    stableFrame = null;
-  }
-  if (isFrameStale(warmingFrame, nextSeq, ringKeep)) {
-    warmingFrame = null;
-    warmingAt = null;
-    warmReady = false;
-  } else if (warmingFrame && warmReady) {
-    stableFrame = warmingFrame;
-    warmingFrame = null;
-    warmingAt = null;
-    warmReady = false;
-  }
-  return { ...parsed, stableFrame, warmingFrame, warmingAt, warmReady, trail, rendered: false };
+  return { ...parsed, trail, rendered: false };
 }
 
 // Returns bottom-to-top deduplicated frame layers, preferring higher (newer) layers when a frame appears more than once.
 export function visibleFrameLayers(meta) {
-  const raw = [meta?.stableFrame, meta?.warmingFrame, ...(meta?.trail ?? []), meta?.frame];
+  const raw = [...(meta?.trail ?? []), meta?.frame];
   const seen = new Set();
   const rev = [];
   for (let i = raw.length - 1; i >= 0; i--) {

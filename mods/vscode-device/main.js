@@ -29,9 +29,6 @@ const ACTIONS_H = 78;
 // Android's six action buttons wrap onto a second line below this column width (px); the card grows by one line.
 const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
 const FRAME_POLL_MS = 16;
-const FRAME_POLL_INACTIVE_MS = 100;
-const FRAME_WARM_MS = 120;
-const FRAME_WARM_INACTIVE_MS = 180;
 const MOVE_THROTTLE_MS = 25;
 const SCROLL_THROTTLE_MS = 60;
 const ANDROID_KEYCODES = { home: 3, back: 4, recents: 187, power: 26, "vol-up": 24, "vol-down": 25 };
@@ -97,7 +94,7 @@ export default class Devices extends View {
     this.listDrag = null;              // { axis: "x" | "y", start, orig } while dragging list sash
     this.width = null;
     this.height = null;
-    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, warmReady, trail, rendered, deviceWidth, deviceHeight, at }
+    this.frames = new Map();           // deviceKey -> { frame, trail, rendered, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
     this.screenBounds = null;          // cached stage-hit bounds for move/release fallback
     this.lastMoveAt = 0;               // pointer move throttle timestamp
@@ -123,15 +120,7 @@ export default class Devices extends View {
       cx.notify();
     });
     cx.spawn(async (cx) => {
-      for (;;) {
-        const m = this.activeMirror();
-        if (!this.shouldPoll(m)) {
-          await cx.sleep(300);
-          continue;
-        }
-        await this.pollFrame(m, cx);
-        await cx.sleep(this.framePollPolicy().pollMs);
-      }
+      for (;;) await this.pollOnce(cx);
     });
   }
 
@@ -139,10 +128,14 @@ export default class Devices extends View {
     return this.watch?.close();
   }
 
-  framePollPolicy() {
-    return window()?.active === false
-      ? { pollMs: FRAME_POLL_INACTIVE_MS, warmMs: FRAME_WARM_INACTIVE_MS }
-      : { pollMs: FRAME_POLL_MS, warmMs: FRAME_WARM_MS };
+  async pollOnce(cx) {
+    const m = this.activeMirror();
+    if (!this.shouldPoll(m)) {
+      await cx.sleep(300);
+      return;
+    }
+    await this.pollFrame(m, cx);
+    await cx.sleep(FRAME_POLL_MS);
   }
 
   shouldPoll(m = this.activeMirror()) {
@@ -409,7 +402,7 @@ export default class Devices extends View {
           .child(popoutBtn)
         : null;
 
-      if (live && meta) markFrameRendered(meta, Date.now(), { warmMs: this.framePollPolicy().warmMs });
+      if (live && meta) markFrameRendered(meta);
       const layers = live ? visibleFrameLayers(meta) : [];
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
         .rounded(8).overflow_hidden().bg("#111318").border_1().border_color(t.border)

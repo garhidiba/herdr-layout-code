@@ -335,7 +335,7 @@ test("staged device row never renders duplicate controls; non-staged mirror row 
   assert.deepEqual(texts(byId(tree, `mirror-${simKey}`)), ["View"]);
 });
 
-test("monotonic layered stage keeps rendered trail underneath current frame and promotes stableFrame after warmMs", async () => {
+test("monotonic layered stage renders at most 3 layers during 60fps animation and 1 layer when static", async () => {
   const view = setup();
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
@@ -350,133 +350,92 @@ test("monotonic layered stage keeps rendered trail underneath current frame and 
         k.calls.find(([c]) => c === "image")?.[1],
       ]);
 
-  const realNow = Date.now;
-  let now = 10000;
-  Date.now = () => now;
-  try {
-    // Frame 1: only stage-image renders; render() marks f-000001.jpg as warming and rendered
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    let tree = draw(view);
-    assert.deepEqual(stageImages(tree), [
-      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
-    ]);
-    assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
+  // Frame 1 (static): only stage-image renders
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 10000 }));
+  await view.pollFrame(view.activeMirror(), fakeCx());
+  let tree = draw(view);
+  assert.deepEqual(stageImages(tree), [
+    ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
+  ]);
+  assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
 
-    // Continuous 60fps frames 2..6 (each rendered): monotonic trail stays immediately underneath current frame
-    for (let seq = 2; seq <= 6; seq++) {
-      now += 16;
-      world.files.set(metaPath, JSON.stringify({ frame: `f-00000${seq}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: now }));
-      await view.pollFrame(view.activeMirror(), fakeCx());
-      tree = draw(view);
-    }
-    assert.deepEqual(stageImages(tree), [
-      ["stage-image-layer-0", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
-      ["stage-image-layer-1", `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`],
-      ["stage-image-layer-2", `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`],
-      ["stage-image-layer-3", `mods/vscode-device/.frames/${dirKey}/f-000005.jpg`],
-      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000006.jpg`],
-    ]);
-    for (const [id] of stageImages(tree)) {
-      assert.ok(byId(tree, id).calls.some(([k]) => k === "absolute"));
-    }
-
-    // Render runs again after warmMs >= 120ms -> marks f-000001.jpg warmReady; Frame 7 promotes it to stableFrame
-    now += 120;
-    draw(view);
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000007.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+  // Continuous 60fps frames 2..6 (each rendered): monotonic 3-layer stack [f-4, f-5, f-6]
+  for (let seq = 2; seq <= 6; seq++) {
+    world.files.set(metaPath, JSON.stringify({ frame: `f-00000${seq}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: 10000 + seq * 16 }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     tree = draw(view);
-    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg");
-    assert.deepEqual(stageImages(tree), [
-      ["stage-image-layer-0", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
-      ["stage-image-layer-1", `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`],
-      ["stage-image-layer-2", `mods/vscode-device/.frames/${dirKey}/f-000005.jpg`],
-      ["stage-image-layer-3", `mods/vscode-device/.frames/${dirKey}/f-000006.jpg`],
-      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000007.jpg`],
-    ]);
-  } finally {
-    Date.now = realNow;
+  }
+  assert.deepEqual(stageImages(tree), [
+    ["stage-image-layer-0", `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`],
+    ["stage-image-layer-1", `mods/vscode-device/.frames/${dirKey}/f-000005.jpg`],
+    ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000006.jpg`],
+  ]);
+  for (const [id] of stageImages(tree)) {
+    assert.ok(byId(tree, id).calls.some(([k]) => k === "absolute"));
   }
 });
 
-test("inactive window throttles frame polling to 100ms, requires render after 180ms warm window, preserves stableFrame without render, and ignores pollFrame after Stop", async () => {
+test("unfocused visible window keeps 60Hz (16ms) polling, pauses at 300ms only when hidden, protects rendered trail without render, and ignores pollFrame after Stop", async () => {
+  const findIn = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findIn(c, id)).find(Boolean);
   const view = setup();
+  findIn(world.layout, "device-panel").hidden = false;
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
   const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
   await click(draw(view), `mirror-${key}`);
 
+  assert.equal("framePollPolicy" in view, false, "framePollPolicy is removed");
+
+  const sleeps = [];
+  const spyCx = () => ({
+    notified: 0,
+    notify() { this.notified++; },
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+
+  // Active window -> 16ms (60Hz)
   world.window = { visible: true, active: true };
-  assert.deepEqual(view.framePollPolicy(), { pollMs: 16, warmMs: 120 });
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 20000 }));
+  await view.pollOnce(spyCx());
+  draw(view);
+
+  // Unfocused / partially occluded window (active: false, visible: true) -> still 16ms (60Hz)
   world.window = { visible: true, active: false };
-  assert.deepEqual(view.framePollPolicy(), { pollMs: 100, warmMs: 180 });
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 20016 }));
+  await view.pollOnce(spyCx());
+  draw(view);
 
-  const realNow = Date.now;
-  let now = 20000;
-  Date.now = () => now;
-  try {
-    // Establish stableFrame while active (render before + render after 120ms -> promote on next frame)
-    world.window = { visible: true, active: true };
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+  // Completely hidden window (visible: false) -> 300ms idle sleep
+  world.window = { visible: false, active: false };
+  await view.pollOnce(spyCx());
+  assert.deepEqual(sleeps, [16, 16, 300]);
+
+  // Render stops running while frames 3..12 are polled -> rendered trail [f-1, f-2] stays intact
+  world.window = { visible: true, active: false };
+  for (let seq = 3; seq <= 12; seq++) {
+    world.files.set(metaPath, JSON.stringify({ frame: `f-${String(seq).padStart(6, "0")}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: 20016 + seq * 16 }));
     await view.pollFrame(view.activeMirror(), fakeCx());
-    draw(view);
-
-    now += 130;
-    draw(view);
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    draw(view); // f-000001.jpg is now stableFrame, f-000002.jpg starts warming at 20130
-
-    // Window moves behind another window (active: false): 150ms is < 180ms inactive warmMs
-    world.window = { visible: true, active: false };
-    now += 150;
-    draw(view);
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg", "does not promote before 180ms when inactive");
-
-    // Wall-clock passes >= 180ms WITHOUT render() -> still must NOT promote
-    now += 40;
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg", "wall-clock alone does not promote without render()");
-
-    // Once render() runs after >= 180ms, next pollFrame promotes f-000002.jpg; subsequent polls without render keep it pinned
-    draw(view);
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000005.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    assert.equal(view.frames.get(key)?.stableFrame, "f-000002.jpg");
-
-    for (let seq = 6; seq <= 12; seq++) {
-      now += 100;
-      world.files.set(metaPath, JSON.stringify({ frame: `f-${String(seq).padStart(6, "0")}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: now }));
-      await view.pollFrame(view.activeMirror(), fakeCx());
-    }
-    const tree = draw(view);
-    const renderedImgs = byId(tree, "stage-screen").kids
-      .filter((k) => k?.calls?.some(([c]) => c === "image"))
-      .map((k) => k.calls.find(([c]) => c === "image")?.[1]);
-    assert.deepEqual(renderedImgs, [
-      `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`,
-      `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`,
-      `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`,
-      `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`,
-    ], "unrendered frames 5..11 never enter the rendered layer stack");
-    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`);
-
-    // Async race: pollFrame finishing after stopOne must not resurrect frames entry
-    const staleMirror = view.activeMirror();
-    await click(tree, "stage-stop");
-    assert.equal(view.frames.has(key), false);
-    const lateCx = fakeCx();
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000013.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now + 50 }));
-    await view.pollFrame(staleMirror, lateCx);
-    assert.equal(view.frames.has(key), false, "stopped mirror frame is not resurrected by late pollFrame");
-    assert.equal(lateCx.notified, 0);
-  } finally {
-    Date.now = realNow;
   }
+  const tree = draw(view);
+  const renderedImgs = byId(tree, "stage-screen").kids
+    .filter((k) => k?.calls?.some(([c]) => c === "image"))
+    .map((k) => k.calls.find(([c]) => c === "image")?.[1]);
+  assert.deepEqual(renderedImgs, [
+    `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`,
+    `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`,
+    `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`,
+  ], "unrendered frames 3..11 never overwrite rendered trail");
+  assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`);
+
+  // Async race: pollFrame finishing after stopOne must not resurrect frames entry
+  const staleMirror = view.activeMirror();
+  await click(tree, "stage-stop");
+  assert.equal(view.frames.has(key), false);
+  const lateCx = fakeCx();
+  world.files.set(metaPath, JSON.stringify({ frame: "f-000013.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 20500 }));
+  await view.pollFrame(staleMirror, lateCx);
+  assert.equal(view.frames.has(key), false, "stopped mirror frame is not resurrected by late pollFrame");
+  assert.equal(lateCx.notified, 0);
 });
 
 test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize and KICK, and preserves frames during transition", async () => {
