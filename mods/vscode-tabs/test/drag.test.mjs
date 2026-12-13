@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dragStarted, panesRect, headersRect, paneRects, dropTarget, dropZone, zoneRect, dragSource, panelButtonRect, find } from "../drag.js";
+import { dragStarted, panesRect, headersRect, paneRects, dropTarget, dropZone, zoneRect, dragSource, tabDropAction, panelButtonRect, find, SPRING_MS } from "../drag.js";
 
 // layouts/vscode.json as shipped: work-body padding 8, gap 8; the side row 368px (the side panel alone), shown; the
 // status bar 28px.
@@ -127,4 +127,28 @@ test("the Image Viewer button sits at the bar's right end, left of the window bu
   assert.equal(panelButtonRect(null, shipped, shown, "image"), null);
   // With the Devices button after it, the Image Viewer button moves one slot left.
   assert.equal(panelButtonRect(win, shipped, [...shown, "devices"], "image").x, 1400 - 10 - 31 - 28);
+});
+
+test("tabDropAction docks spring-loaded single-pane tabs, reorders otherwise, and selects self", () => {
+  assert.equal(SPRING_MS, 350);
+  const panes = [
+    { pane: "p1", tab: "a", terminal: "t1" },
+    { pane: "p2", tab: "b", terminal: "t2" },
+    { pane: "p3", tab: "c", terminal: null, mod: "vscode-viewer" },
+    { pane: "p4", tab: "d", terminal: null, mod: "vscode-device" },
+    { pane: "p5", tab: "multi", terminal: "t5" },
+    { pane: "p6", tab: "multi", terminal: "t6" },
+  ];
+  assert.deepEqual(tabDropAction({ dragId: "a", targetId: "b", springTarget: "b", panes }), {
+    kind: "dock", source: { terminal: "t1" }, into: "b", place: "right",
+  });
+  assert.deepEqual(tabDropAction({ dragId: "c", targetId: "b", springTarget: "b", panes }), {
+    kind: "dock", source: { pane: "p3" }, into: "b", place: "right",
+  });
+  assert.deepEqual(tabDropAction({ dragId: "d", targetId: "b", springTarget: "b", panes }), {
+    kind: "dock", source: { pane: "p4" }, into: "b", place: "right",
+  });
+  assert.deepEqual(tabDropAction({ dragId: "multi", targetId: "b", springTarget: "b", panes }), { kind: "reorder" });
+  assert.deepEqual(tabDropAction({ dragId: "a", targetId: "b", springTarget: null, panes }), { kind: "reorder" });
+  assert.deepEqual(tabDropAction({ dragId: "a", targetId: "a", springTarget: "a", panes }), { kind: "select" });
 });

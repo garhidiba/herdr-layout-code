@@ -5,7 +5,7 @@ import { tabFileOf, dirtyTabs, TAB_MENU, withDetails, DETAILS } from "./tabfile.
 import { createTabCloser, signalCommand, CLOSE_REQUEST } from "./close.js";
 import { createMover, withViewer, fileByName, MOVE_REQUEST, VIEWER_FILES } from "./move.js";
 import { reconcileSide, sideMax, sashStart, sashDrag, workWidth } from "./side.js";
-import { find, dragStarted, panesRect, headersRect, paneRects, dropTarget, dropZone, zoneRect, dragSource, panelButtonRect, DRAG_BACK } from "./drag.js";
+import { find, dragStarted, panesRect, headersRect, paneRects, dropTarget, dropZone, zoneRect, dragSource, tabDropAction, panelButtonRect, DRAG_BACK, SPRING_MS } from "./drag.js";
 // side.js' remembered width of the side panel while it is hidden (shared values outlive a restart).
 const PANEL_WIDTH = "vscode-tabs.panel-width";
 // side.js' last commands that never showed in the layout ({ at, want, got, commands }), for debugging.
@@ -160,6 +160,9 @@ export default class Tabs extends View {
     this.pressed = null;
     this.press = null; // { id, title, at }: the tab pressed and where, until a release or a drag out of the bar
     this.dragging = false;
+    this.hoverTab = null; // tab id currently hovered while pressing/dragging
+    this.springTarget = null; // tab id opened by spring-loading during drag
+    this.springSeq = 0;
     this.bar = null; // the bar's window bounds, from the pointer's moves over it
     this.hoverClose = null; // the tab whose close slot the pointer is on
     this.closeAt = null; // the tab menu's last close request taken (close.js CLOSE_REQUEST)
@@ -213,10 +216,33 @@ export default class Tabs extends View {
 
   // The side panel (Explorer / Source Control) is one global state: switching spaces leaves it as it is.
 
+  clearDrag() {
+    this.pressed = null;
+    this.press = null;
+    this.dragging = false;
+    this.hoverTab = null;
+    this.springTarget = null;
+    this.springSeq++;
+  }
+
+  armSpring(tabId, cx) {
+    if (!this.dragging || !this.press || this.press.id === tabId) return;
+    if (!dragSource(this.press.id, tabId, panes())) return;
+    if (this.springTarget === tabId) return;
+    const seq = ++this.springSeq;
+    cx.spawn(async (cx) => {
+      await cx.sleep(SPRING_MS);
+      if (this.springSeq !== seq || !this.dragging || this.hoverTab !== tabId || !this.press || this.press.id === tabId) return;
+      this.springTarget = tabId;
+      run("tab.select", { id: tabId });
+      cx.notify();
+    });
+  }
+
   // A press dragged out of the bar: the overlay takes it over when the tab has one pane to move into the shown tab.
   dragOut(space) {
-    const p = this.press, active = space?.tabs.find(c => c.active)?.id;
-    this.press = null; this.pressed = null; this.dragging = false;
+    const p = this.press, active = this.springTarget ?? space?.tabs.find(c => c.active)?.id;
+    this.clearDrag();
     const source = p && this.bar ? dragSource(p.id, active, panes()) : null;
     if (source) openOverlay({ mod: "vscode-tabs", kind: "window", frame: "none", at: { x: 0, y: 0 }, width: 1, height: 1,
       props: { drag: { source, request: MOVE_REQUEST, into: active, title: p.title, bar: this.bar } } });
@@ -239,17 +265,42 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
+      const springArmed = this.dragging && this.press?.id !== c.id && this.springTarget === c.id;
+      const springHover = this.dragging && this.press?.id !== c.id && this.hoverTab === c.id;
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
-        .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .border(1).border_color(springArmed || springHover ? t.accent : c.active ? t.border : t.chrome)
+        .bg(springArmed ? t.selected : c.active ? t.raised : t.chrome)
+        .text_color(c.active || springArmed ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).when(this.dragging && this.press?.id === c.id, el => el.opacity(0.5))
+        .on_hover((on, cx) => {
+          if (on) {
+            if (this.press && this.press.id !== c.id) {
+              this.hoverTab = c.id;
+              if (this.dragging) this.armSpring(c.id, cx);
+              cx.notify();
+            }
+          } else if (this.hoverTab === c.id) {
+            this.hoverTab = null;
+            this.springSeq++;
+            cx.notify();
+          }
+        })
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation(); this.pressed = i; this.press = { id: c.id, title: name, at: e.position };
           if (e.click_count === 2) run("tab.rename", { id: c.id });
         })
-        .on_mouse_up("left", () => {
-          const from = this.pressed; this.pressed = null;
-          if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
-          else run("tab.select", { id: c.id });
+        .on_mouse_up("left", (_e, cx) => {
+          const from = this.pressed, p = this.press, springTarget = this.springTarget;
+          this.clearDrag();
+          cx.notify();
+          const action = tabDropAction({ dragId: p?.id ?? null, targetId: c.id, springTarget, panes: panes() });
+          if (action.kind === "dock") {
+            setShared(MOVE_REQUEST, { ...action.source, into: action.into, place: action.place, beside: null, at: Date.now() });
+          } else if (action.kind === "reorder") {
+            if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
+          } else {
+            run("tab.select", { id: c.id });
+          }
         })
         // A tab showing a file gets VS Code's editor tab menu (vscode-explorer's), any other Herdr's items with Move into
         // tab… (vscode-menu: rows of 31px, a separator, 10px padding; the move only for a tab of one terminal).
@@ -297,11 +348,15 @@ export default class Tabs extends View {
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_size_change((s) => { this.work = s.width; })
-      .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.press = null; if (this.dragging) { this.dragging = false; cx.notify(); } })
+      .on_mouse_up("left", (_e, cx) => { if (this.press || this.pressed !== null || this.dragging) { this.clearDrag(); cx.notify(); } })
       // A press on a tab dragged past THRESHOLD is a drag (the tab dims); leaving the bar hands it to the overlay.
       .on_mouse_move((e, cx) => {
         this.bar = e.bounds;
-        if (this.press && !this.dragging && dragStarted(this.press.at, e.position)) { this.dragging = true; cx.notify(); }
+        if (this.press && !this.dragging && dragStarted(this.press.at, e.position)) {
+          this.dragging = true;
+          if (this.hoverTab) this.armSpring(this.hoverTab, cx);
+          cx.notify();
+        }
       })
       .on_hover((on) => { if (!on && this.dragging) this.dragOut(space); })
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })

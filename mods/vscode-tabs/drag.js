@@ -15,6 +15,7 @@ export const DRAG_BACK = "vscode-tabs.drag-back";
 
 // A press becomes a drag past this many px.
 export const THRESHOLD = 4;
+export const SPRING_MS = 350;
 export const dragStarted = (from, to) => Math.hypot(to.x - from.x, to.y - from.y) > THRESHOLD;
 
 // A node of a layout tree (layout(), layouts/*.json) by id, or null.
@@ -117,4 +118,17 @@ export function dragSource(id, shown, panes) {
   if (id === shown || mine.length !== 1) return null;
   if (mine[0].terminal) return { terminal: mine[0].terminal };
   return mine[0].mod === "vscode-viewer" || mine[0].mod === "vscode-device" ? { pane: mine[0].pane } : null;
+}
+
+// What releasing a dragged tab `dragId` onto `targetId` does: dock into `targetId` if it was spring-loaded
+// (`springTarget === targetId`) and movable, else reorder `dragId` to `targetId`, else select `targetId`.
+export function tabDropAction({ dragId, targetId, springTarget, panes }) {
+  if (dragId && targetId && dragId !== targetId) {
+    if (springTarget === targetId) {
+      const source = dragSource(dragId, targetId, panes);
+      if (source) return { kind: "dock", source, into: targetId, place: "right" };
+    }
+    return { kind: "reorder" };
+  }
+  return { kind: "select" };
 }
