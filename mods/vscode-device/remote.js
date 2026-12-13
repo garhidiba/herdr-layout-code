@@ -55,6 +55,7 @@ export function tunnelArgv(target, adb, stream) {
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=3",
     "-o", "ConnectTimeout=10",
+    "-o", "Compression=no",
     ...forwards,
     ...sshAddress(target),
   ];
@@ -68,12 +69,18 @@ fi
 exec node "$1" --serial "$2" --out-dir "$3" --port "$4" --max-size "$6"`;
 
 export const IOS_STREAM = `${TOOLS_PATH}
-exec node "$1" --udid "$2" --out-dir "$3"`;
+script=$1; udid=$2; out=$3; title=$4; max_size=$5; ssh_target=$6
+set -- "$script" --udid "$udid" --out-dir "$out"
+if [ -n "$title" ]; then set -- "$@" --title "$title"; fi
+if [ -n "$max_size" ]; then set -- "$@" --max-size "$max_size"; fi
+if [ -n "$ssh_target" ]; then set -- "$@" --ssh-target "$ssh_target"; fi
+exec node "$@"`;
 
-export function mirrorArgv(serial, outDir, { platform = "android", appHome = "", port = 27183, tunnel = null, maxSize = 1080 } = {}) {
+export function mirrorArgv(serial, outDir, { platform = "android", appHome = "", port = 27183, tunnel = null, maxSize, title = "", sshTarget = "" } = {}) {
   const bin = appHome ? `${appHome}/mods/vscode-device/bin` : "mods/vscode-device/bin";
   if (platform === "ios") {
-    return ["sh", "-c", IOS_STREAM, "herdr-vscode", `${bin}/stream-ios.mjs`, serial, outDir];
+    const size = Number.isFinite(maxSize) && maxSize > 0 ? String(maxSize) : "";
+    return ["sh", "-c", IOS_STREAM, "herdr-vscode", `${bin}/stream-ios.mjs`, serial, outDir, title ? String(title) : "", size, sshTarget ? String(sshTarget) : ""];
   }
   return [
     "sh", "-c", ANDROID_STREAM, "herdr-vscode",
@@ -113,22 +120,24 @@ function normalizeDeps(deps) {
   };
 }
 
+function sshReach(machine, row) {
+  if (!machine) return { ok: true, why: null };
+  if (!row || row.state !== "connected") return { ok: false, why: `${machine} isn't connected` };
+  if (row.via) return { ok: false, why: `${machine} is reached through a command, with no ssh to tunnel adb over` };
+  if (!row.target || row.target.startsWith("-")) return { ok: false, why: `${machine} has no ssh address` };
+  return { ok: true, why: null };
+}
+
 // Whether a device on `machine` (null: this computer) can be mirrored in the column, and why not.
 export function mirrorReach(machine, row, deps, platform = "android") {
-  if (platform === "ios") {
-    return machine ? { ok: false, why: "The iOS Simulator shows only on its own Mac" } : { ok: true, why: null };
-  }
+  if (platform === "ios") return sshReach(machine, row);
   const d = normalizeDeps(deps);
   const noScrcpy = d.scrcpy === false || d.scrcpyServer === false;
   const noFfmpeg = d.ffmpeg === false;
   if (noScrcpy && noFfmpeg) return { ok: false, why: "scrcpy and ffmpeg aren't installed on this computer (brew install scrcpy ffmpeg)" };
   if (noScrcpy) return { ok: false, why: "scrcpy (or scrcpy-server) isn't installed on this computer (brew install scrcpy)" };
   if (noFfmpeg) return { ok: false, why: "ffmpeg isn't installed on this computer (brew install ffmpeg)" };
-  if (!machine) return { ok: true, why: null };
-  if (!row || row.state !== "connected") return { ok: false, why: `${machine} isn't connected` };
-  if (row.via) return { ok: false, why: `${machine} is reached through a command, with no ssh to tunnel adb over` };
-  if (!row.target || row.target.startsWith("-")) return { ok: false, why: `${machine} has no ssh address` };
-  return { ok: true, why: null };
+  return sshReach(machine, row);
 }
 
 // One pass: compares wanted embedded mirrors with live hc terminals and plans starts, stops, and drops.
@@ -165,11 +174,16 @@ export function planMirrors({ wanted, scans, machines, running, before = new Set
     const reach = mirrorReach(w.machine, rows.get(w.machine), effectiveDeps, platform);
     if (!reach.ok) { drop({ ...w, note: reach.why }, "unreachable"); continue; }
 
-    if (!w.machine) {
+    if (!w.machine || platform === "ios") {
       if (live) w.started ||= now;
       else if (w.started) { if (now - w.started > GRACE) { drop(w, before.has(name) ? "closed" : "failed"); continue; } }
       else {
-        start.push({ name, argv: mirrorArgv(w.serial, outDir, { platform, appHome, port: localStreamPort(w.serial), tunnel: null, maxSize: w.maxSize || 1080 }) });
+        const opts = platform === "ios"
+          ? (w.machine
+            ? { platform: "ios", appHome, title: w.deviceName ?? "", maxSize: w.maxSize || 1080, sshTarget: rows.get(w.machine).target }
+            : { platform: "ios", appHome })
+          : { platform, appHome, port: localStreamPort(w.serial), tunnel: null, maxSize: w.maxSize || 1080 };
+        start.push({ name, argv: mirrorArgv(w.serial, outDir, opts) });
         w.started = now;
       }
       keep.push(w);
@@ -200,8 +214,9 @@ export function planMirrors({ wanted, scans, machines, running, before = new Set
   }
 
   const mirrors = new Set(keep.map(mirrorKey));
-  const remote = new Set(keep.filter(w => w.machine && tunnels.has(fnv(w.machine))).map(w => fnv(w.machine)));
-  const lost = new Set(keep.filter(w => w.machine && !tunnels.has(fnv(w.machine))).map(mirrorKey));
+  const isRemoteAndroid = (w) => Boolean(w.machine) && (w.platform ?? "android") === "android";
+  const remote = new Set(keep.filter(w => isRemoteAndroid(w) && tunnels.has(fnv(w.machine))).map(w => fnv(w.machine)));
+  const lost = new Set(keep.filter(w => isRemoteAndroid(w) && !tunnels.has(fnv(w.machine))).map(mirrorKey));
   const stop = [...running].filter(n => {
     if (n.startsWith("vsd-m-")) return !mirrors.has(n) || lost.has(n);
     const t = parseTunnel(n);

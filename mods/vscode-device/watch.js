@@ -73,6 +73,7 @@ export function createWatcher(io) {
       machine,
       serial: device.serial,
       platform: device.platform ?? "android",
+      deviceName: deviceName(device),
       title: `${deviceName(device)} (${machine ?? "this computer"})`,
       started: 0,
       tries: 0,
@@ -90,7 +91,7 @@ export function createWatcher(io) {
     }
     if (req.action === "open") return show(hit?.device ? deviceKey(hit.machine, req.serial) : null);
     if (!hit?.device) return io.notify({ title: "Devices", body: `No device ${req.serial} to mirror`, level: "warning" });
-    if (hit.device.platform === "android" || (hit.device.platform === "ios" && !hit.machine)) wantMirror(hit.machine, hit.device);
+    if (hit.device.platform === "android" || hit.device.platform === "ios") wantMirror(hit.machine, hit.device);
     show(deviceKey(hit.machine, req.serial));
   }
 

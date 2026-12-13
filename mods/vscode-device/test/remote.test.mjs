@@ -51,7 +51,7 @@ test("the tunnel uses only -L forwards (adb + stream ports, no -R), ssh never pr
   assert.deepEqual(sshAddress("orangepi"), ["orangepi"]);
   const argv = tunnelArgv("root@orangepi", 23456, 51230);
   assert.equal(argv[0], "ssh");
-  for (const o of ["BatchMode=yes", "ExitOnForwardFailure=yes", "ServerAliveInterval=15"]) assert.ok(argv.includes(o), o);
+  for (const o of ["BatchMode=yes", "ExitOnForwardFailure=yes", "ServerAliveInterval=15", "Compression=no"]) assert.ok(argv.includes(o), o);
   assert.ok(argv.includes("127.0.0.1:23456:127.0.0.1:5037"));
   assert.ok(argv.includes("127.0.0.1:51230:127.0.0.1:51230"));
   assert.ok(argv.includes(`127.0.0.1:${51230 + VIDEO_PORTS - 1}:127.0.0.1:${51230 + VIDEO_PORTS - 1}`));
@@ -71,7 +71,10 @@ test("what can be mirrored here, and why not (ffmpeg, scrcpy-server, remote, ios
   assert.equal(mirrorReach("orangepi", row("orangepi"), DEPS_OK).ok, true);
   assert.match(mirrorReach("fly", row("fly"), DEPS_OK).why, /through a command/);
   assert.match(mirrorReach("nas", row("nas"), DEPS_OK).why, /isn't connected/);
-  assert.match(mirrorReach("orangepi", row("orangepi"), DEPS_OK, "ios").why, /its own Mac/);
+  assert.equal(mirrorReach("orangepi", row("orangepi"), DEPS_OK, "ios").ok, true);
+  assert.equal(mirrorReach("orangepi", row("orangepi"), { ffmpeg: false, scrcpy: false, scrcpyServer: false }, "ios").ok, true);
+  assert.match(mirrorReach("fly", row("fly"), DEPS_OK, "ios").why, /through a command/);
+  assert.match(mirrorReach("nas", row("nas"), DEPS_OK, "ios").why, /isn't connected/);
   assert.equal(mirrorReach(null, null, null, "ios").ok, true);
 });
 
@@ -106,6 +109,28 @@ test("a local iOS simulator starts stream-ios.mjs without needing scrcpy or ffmp
   assert.equal(p1.start[0].argv[4], "/app/mods/vscode-device/bin/stream-ios.mjs");
   assert.equal(p1.start[0].argv[5], "SIM-1");
   assert.equal(p1.start[0].argv[6], `/app/mods/vscode-device/.frames/${frameDirKey(null, "SIM-1")}`);
+});
+
+test("a remote iOS simulator starts stream-ios.mjs directly with --ssh-target without an adb tunnel", () => {
+  const name = mirrorName("orangepi", "SIM-1"), scans = { orangepi: iosScanOf("SIM-1") };
+  const strayTunnel = tunnelName("orangepi", 23456, 51230);
+  const p = planMirrors({
+    ...base,
+    deps: { ffmpeg: false, scrcpy: false, scrcpyServer: false },
+    wanted: [want("orangepi", "SIM-1", { platform: "ios", deviceName: "iPhone 15" })],
+    scans,
+    running: new Set([strayTunnel]),
+    before: new Set([strayTunnel]),
+    now: 1000,
+  });
+  assert.deepEqual(p.start.map(s => s.name), [name]);
+  assert.deepEqual(p.stop, [strayTunnel]);
+  assert.equal(p.start[0].argv[4], "/app/mods/vscode-device/bin/stream-ios.mjs");
+  assert.equal(p.start[0].argv[5], "SIM-1");
+  assert.equal(p.start[0].argv[6], `/app/mods/vscode-device/.frames/${frameDirKey("orangepi", "SIM-1")}`);
+  assert.equal(p.start[0].argv[7], "iPhone 15");
+  assert.equal(p.start[0].argv[8], "1080");
+  assert.equal(p.start[0].argv[9], "root@orangepi");
 });
 
 test("a mirror that never shows is dropped as failed, not retried forever", () => {
@@ -204,6 +229,10 @@ test("stream and popout sh scripts pass all arguments safely without shell inter
   assert.deepEqual(
     runArgv(mirrorArgv("SIM-1", "/tmp/out", { platform: "ios", appHome: "/app" }), "node-args"),
     ["/app/mods/vscode-device/bin/stream-ios.mjs", "--udid", "SIM-1", "--out-dir", "/tmp/out"],
+  );
+  assert.deepEqual(
+    runArgv(mirrorArgv("SIM-1", "/tmp/out", { platform: "ios", appHome: "/app", title: "iPhone $(touch pwn) \"15\"", maxSize: 1440, sshTarget: "root@mac-studio" }), "node-args"),
+    ["/app/mods/vscode-device/bin/stream-ios.mjs", "--udid", "SIM-1", "--out-dir", "/tmp/out", "--title", "iPhone $(touch pwn) \"15\"", "--max-size", "1440", "--ssh-target", "root@mac-studio"],
   );
   assert.deepEqual(
     runArgv(popoutArgv("emulator-5554", "Pixel's $(touch x) \"7\"", null), "scrcpy-args"),

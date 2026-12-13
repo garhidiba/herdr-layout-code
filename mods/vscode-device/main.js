@@ -267,7 +267,7 @@ export default class Devices extends View {
   popOut(mirror, cx) {
     const key = deviceKey(mirror.machine, mirror.serial);
     if (mirror.platform === "ios") {
-      this.act(key, "popout", cx, () => this.runOn(null, simulatorCommand(mirror.serial)));
+      this.act(key, "popout", cx, () => this.runOn(mirror.machine ?? null, simulatorCommand(mirror.serial)));
       return;
     }
     this.act(key, "popout", cx, async () => {
@@ -555,6 +555,7 @@ export default class Devices extends View {
               machine,
               serial: d.serial,
               platform: d.platform,
+              deviceName: deviceName(d),
               title: `${deviceName(d)} (${machine ?? "this computer"})`,
               ...(d.platform === "android" ? { maxSize: targetMaxSize(initFit.width, initFit.height) } : {}),
               started: 0,

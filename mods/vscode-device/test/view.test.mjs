@@ -220,6 +220,22 @@ test("local iOS Simulator uses embedded Mirror button and Pop out opens Simulato
   assert.deepEqual(world.execs.at(-1).slice(0, 2), ["open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", "SIM-1"]]);
 });
 
+test("remote iOS Simulator enables Mirror button and Pop out targets mirror.machine", async () => {
+  const remoteSim = { platform: "ios", serial: "SIM-REM-1", state: "booted", model: "iPhone 16", runtime: "iOS 18.0", emulator: true };
+  const view = setup({ devices: [], machines: [{ name: "macstudio", devices: [remoteSim] }], active: "macstudio" });
+  const key = deviceKey("macstudio", "SIM-REM-1");
+  let tree = draw(view);
+  assert.ok(call(tree, `mirror-${key}`, "on_click"), "remote iOS Mirror button is clickable");
+  await click(tree, `mirror-${key}`);
+  assert.deepEqual(world.shared.get(MIRRORS).map(m => [m.machine, m.serial, m.platform, m.deviceName]), [["macstudio", "SIM-REM-1", "ios", "iPhone 16"]]);
+  tree = draw(view);
+  await click(tree, "stage-popout");
+  const [cmd, args, opt] = world.execs.at(-1);
+  assert.equal(cmd, "open");
+  assert.deepEqual(args, ["-a", "Simulator", "--args", "-CurrentDeviceUDID", "SIM-REM-1"]);
+  assert.equal(opt.on, "macstudio");
+});
+
 test("tab mode: no sash, no outer card border, 2-column wide layout with tall stage, and polls even when device-panel is hidden", async () => {
   const findIn = (n, id) => n?.id === id ? n : (n?.children ?? []).map(c => findIn(c, id)).find(Boolean);
   const view = setup({ props: { tab: true } });
