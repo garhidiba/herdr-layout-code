@@ -202,12 +202,14 @@ test("extractH264Sps finds SPS NAL unit and detects orientation/resolution chang
   assert.equal(extractH264Sps(idrOnly), null);
 });
 
-test("buildFfmpegArgs omits nobuffer, uses probesize 32768 and low_delay, and inserts videotoolbox before -f h264 only when hwaccel is true", () => {
+test("buildFfmpegArgs omits nobuffer, uses probesize 4096, q:v 6, low_delay, and inserts videotoolbox before -f h264 only when hwaccel is true", () => {
   const sw = buildFfmpegArgs();
   assert.equal(sw.includes("-fflags"), false);
   assert.equal(sw.includes("nobuffer"), false);
   const probeIdx = sw.indexOf("-probesize");
-  assert.ok(probeIdx >= 0 && sw[probeIdx + 1] === "32768");
+  assert.ok(probeIdx >= 0 && sw[probeIdx + 1] === "4096");
+  const qIdx = sw.indexOf("-q:v");
+  assert.ok(qIdx >= 0 && sw[qIdx + 1] === "6");
   const flagsIdx = sw.indexOf("-flags");
   assert.ok(flagsIdx >= 0 && sw[flagsIdx + 1] === "low_delay");
   assert.equal(sw.includes("-hwaccel"), false);

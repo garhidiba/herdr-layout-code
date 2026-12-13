@@ -377,9 +377,10 @@ test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize
   const dirKey = frameDirKey(null, "emulator-5554");
   const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
 
-  // Start mirroring at default narrow size
+  // Start mirroring at default narrow size, then simulate a prior 1920 stream to test 720 -> 1080 debounce
   await click(draw(view), `mirror-${key}`);
   assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1080);
+  world.shared.set(MIRRORS, [{ ...world.shared.get(MIRRORS)[0], maxSize: 1920 }]);
 
   // Feed a live frame so we can verify it is preserved during resolution switch
   world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }));
@@ -399,16 +400,16 @@ test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize
     return cx;
   };
 
-  // First resize to 900x800 (fit height 650 * 2 = 1300 -> bucket 1440)
+  // First resize to 300x480 (fit height 330 * 2 = 660 -> bucket 720)
   const cx1 = makeCx();
-  call(draw(view), "device-column", "on_size_change")({ width: 900, height: 800 }, cx1);
+  call(draw(view), "device-column", "on_size_change")({ width: 300, height: 480 }, cx1);
   view.render(cx1);
   assert.equal(sleepers.length, 1);
   assert.equal(sleepers[0].ms, 600);
 
-  // Before 600ms fires, resize again to 1200x1050 (fit height 900 * 2 = 1800 -> bucket 1920)
+  // Before 600ms fires, resize again to 900x800 (fit height 650 * 2 = 1300 -> capped at 1080)
   const cx2 = makeCx();
-  call(draw(view), "device-column", "on_size_change")({ width: 1200, height: 1050 }, cx2);
+  call(draw(view), "device-column", "on_size_change")({ width: 900, height: 800 }, cx2);
   view.render(cx2);
   assert.equal(sleepers.length, 2);
   assert.equal(sleepers[1].ms, 600);
@@ -422,13 +423,13 @@ test("adaptive resolution: stage resize debounces 600ms, updates MIRRORS maxSize
   sleepers[0].resolve();
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1080, "superseded resize timer does not apply");
+  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1920, "superseded resize timer does not apply");
 
-  // Resolve the latest timer -> updates maxSize to 1920 and triggers KICK
+  // Resolve the latest timer -> updates maxSize to 1080 and triggers KICK
   sleepers[1].resolve();
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1920);
+  assert.equal(world.shared.get(MIRRORS)[0].maxSize, 1080);
   assert.ok(world.shared.get(KICK) >= kickBefore && world.shared.get(KICK) > 0);
   assert.equal(view.frames.get(key)?.frame, "f-000001.jpg", "previous frame preserved during resolution switch");
 });

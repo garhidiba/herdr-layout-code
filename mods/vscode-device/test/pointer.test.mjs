@@ -74,21 +74,19 @@ test("scrollToSwipe turns vertical scroll wheel events into clamped device swipe
   assert.equal(scrollToSwipe({ delta: { x: 0, y: 0 }, local_position: { x: 100, y: 200 }, bounds }, 1080, 2400), null);
 });
 
-test("targetMaxSize snaps longest logical side * dpr into 4 resolution buckets", () => {
+test("targetMaxSize snaps longest logical side * dpr into 720 or 1080", () => {
   // Bucket 1: longest * dpr <= 800 -> 720
   assert.equal(targetMaxSize(180, 350), 720);
   assert.equal(targetMaxSize(180, 400), 720);
-  // Bucket 2: 800 < longest * dpr <= 1200 -> 1080
+  // Bucket 2: longest * dpr > 800 -> capped at 1080
   assert.equal(targetMaxSize(180, 401), 1080);
   assert.equal(targetMaxSize(270, 600), 1080);
-  // Bucket 3: 1200 < longest * dpr <= 1600 -> 1440
-  assert.equal(targetMaxSize(270, 601), 1440);
-  assert.equal(targetMaxSize(360, 800), 1440);
-  // Bucket 4: longest * dpr > 1600 -> 1920
-  assert.equal(targetMaxSize(360, 801), 1920);
-  assert.equal(targetMaxSize(600, 1200), 1920);
+  assert.equal(targetMaxSize(270, 601), 1080);
+  assert.equal(targetMaxSize(360, 800), 1080);
+  assert.equal(targetMaxSize(360, 801), 1080);
+  assert.equal(targetMaxSize(600, 1200), 1080);
   // Landscape uses the longest side (width)
-  assert.equal(targetMaxSize(700, 320), 1440);
+  assert.equal(targetMaxSize(700, 320), 1080);
   // Custom dpr
   assert.equal(targetMaxSize(500, 900, 1), 1080);
   // Invalid or missing dimensions default to 1080

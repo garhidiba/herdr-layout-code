@@ -28,7 +28,7 @@ const IMAGE_OPEN = "vscode-viewer.image-open";
 const ACTIONS_H = 78;
 // Android's six action buttons wrap onto a second line below this column width (px); the card grows by one line.
 const ACTIONS_WRAP = 410, ACTIONS_LINE = 28;
-const FRAME_POLL_MS = 33;
+const FRAME_POLL_MS = 16;
 const MOVE_THROTTLE_MS = 25;
 const SCROLL_THROTTLE_MS = 60;
 const ANDROID_KEYCODES = { home: 3, back: 4, recents: 187, power: 26, "vol-up": 24, "vol-down": 25 };

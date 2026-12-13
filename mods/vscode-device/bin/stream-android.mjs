@@ -11,7 +11,7 @@ import { createJpegSplitter, frameName, maxFrameSeq, parseJpegSize, parseScrcpyV
 import { encodeControlMessage } from "../scrcpy-control.js";
 
 function parseArgs(argv) {
-  const out = { maxSize: 1080, maxFps: 24, port: 27183 };
+  const out = { maxSize: 1080, maxFps: 60, port: 27183 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--serial") out.serial = argv[++i];
@@ -111,14 +111,14 @@ export function hasVideoToolbox(env = process.env) {
 export function buildFfmpegArgs({ hwaccel = false } = {}) {
   const args = [
     "-nostdin", "-loglevel", "error", "-threads", "1",
-    "-probesize", "32768", "-analyzeduration", "100000",
+    "-probesize", "4096", "-analyzeduration", "100000",
     "-flags", "low_delay",
   ];
   if (hwaccel === true) args.push("-hwaccel", "videotoolbox");
   args.push(
     "-f", "h264", "-i", "pipe:0",
     "-pix_fmt", "yuvj420p", "-strict", "unofficial",
-    "-f", "mjpeg", "-q:v", "4", "-flush_packets", "1", "pipe:1",
+    "-f", "mjpeg", "-q:v", "6", "-flush_packets", "1", "pipe:1",
   );
   return args;
 }
@@ -362,7 +362,7 @@ async function main() {
   ctrlSweep = setInterval(drainControlFiles, 100);
   drainControlFiles();
 
-  let useHwAccel = hasVideoToolbox(env);
+  let useHwAccel = false;
   const startFfmpeg = () => {
     const prev = ffmpegChild;
     let framesFromCurrentFfmpeg = 0;
