@@ -1,6 +1,11 @@
 // node --test mods/vscode-device/test/stream.test.mjs — pure helpers for iOS Simulator streaming (stream-ios.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parseArgs,
   buildIosFfmpegArgs,
@@ -95,4 +100,20 @@ test("buildRemoteCaptureCmd passes dynamic values positionally without shell int
 test("sshAddress splits optional host:port", () => {
   assert.deepEqual(sshAddress("dev@10.0.0.5:2222"), ["-p", "2222", "dev@10.0.0.5"]);
   assert.deepEqual(sshAddress("mac-mini"), ["mac-mini"]);
+});
+
+test("stream-android and stream-ios run main() when invoked via symlink", () => {
+  const binDir = dirname(fileURLToPath(new URL("../bin/stream-android.mjs", import.meta.url)));
+  const tempRoot = mkdtempSync(join(tmpdir(), "vsd-symlink-"));
+  try {
+    const linkedBin = join(tempRoot, "bin");
+    symlinkSync(binDir, linkedBin);
+    for (const file of ["stream-android.mjs", "stream-ios.mjs"]) {
+      const res = spawnSync(process.execPath, [join(linkedBin, file)], { encoding: "utf8" });
+      assert.equal(res.status, 1, `${file} exited with ${res.status}`);
+      assert.match(res.stderr, /Usage:/, `${file} stderr: ${res.stderr}`);
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
