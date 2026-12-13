@@ -68,8 +68,8 @@ export function sshAddress(target) {
 export function buildIosFfmpegArgs({ hwaccel = false } = {}) {
   const args = [
     "-nostdin", "-loglevel", "error", "-threads", "1",
-    "-fflags", "nobuffer", "-flags", "low_delay",
-    "-probesize", "4096", "-analyzeduration", "100000",
+    "-flags", "low_delay",
+    "-probesize", "32768", "-analyzeduration", "100000",
   ];
   if (hwaccel) {
     args.push("-hwaccel", "videotoolbox");

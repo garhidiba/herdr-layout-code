@@ -46,14 +46,21 @@ function findScrcpyServer() {
 
 export function streamHeaderLength(version) {
   const major = Number(String(version ?? "").split(".")[0]);
-  return Number.isFinite(major) && major >= 4 ? 4 : 12;
+  if (Number.isFinite(major) && major >= 5) return 16;
+  return Number.isFinite(major) && major === 4 ? 4 : 12;
 }
 
 export function parseStreamHeader(hdr, version) {
   const len = streamHeaderLength(version);
   if (!hdr || hdr.length < len) return null;
   let videoDims = null;
-  if (len === 12) {
+  if (len === 16) {
+    const dv = new DataView(hdr.buffer, hdr.byteOffset, 16);
+    if (dv.getUint32(4, false) === 0x80000000) {
+      const width = dv.getUint32(8, false), height = dv.getUint32(12, false);
+      if (width > 0 && height > 0) videoDims = { width, height };
+    }
+  } else if (len === 12) {
     const dv = new DataView(hdr.buffer, hdr.byteOffset, 12);
     const width = dv.getUint32(4, false), height = dv.getUint32(8, false);
     if (width > 0 && height > 0) videoDims = { width, height };
@@ -104,8 +111,7 @@ export function hasVideoToolbox(env = process.env) {
 export function buildFfmpegArgs({ hwaccel = false } = {}) {
   const args = [
     "-nostdin", "-loglevel", "error", "-threads", "1",
-    "-probesize", "4096", "-analyzeduration", "100000",
-    "-fflags", "nobuffer",
+    "-probesize", "32768", "-analyzeduration", "100000",
     "-flags", "low_delay",
   ];
   if (hwaccel === true) args.push("-hwaccel", "videotoolbox");
@@ -410,6 +416,11 @@ async function main() {
   let lastSps = null;
   const writeH264 = (chunk) => {
     if (!chunk || chunk.length === 0) return;
+    if (chunk.length === 12 && chunk.readUInt32BE(0) === 0x80000000) {
+      const width = chunk.readUInt32BE(4), height = chunk.readUInt32BE(8);
+      if (width > 0 && height > 0) videoDims = { width, height };
+      return;
+    }
     const sps = extractH264Sps(chunk);
     if (sps) {
       if (lastSps && sps !== lastSps) startFfmpeg();

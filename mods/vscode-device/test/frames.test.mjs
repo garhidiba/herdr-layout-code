@@ -157,11 +157,23 @@ test("maxFrameSeq and pruneOldFrames protect newly written lower-numbered frames
   assert.deepEqual(prunedUnprotected, ["f-000089.jpg"]);
 });
 
-test("streamHeaderLength and parseStreamHeader handle scrcpy v4 4-byte header vs v3 12-byte header", () => {
+test("streamHeaderLength and parseStreamHeader handle scrcpy v5 16-byte header, v4 4-byte header, and v3 12-byte header", () => {
+  assert.equal(streamHeaderLength("5.1"), 16);
   assert.equal(streamHeaderLength("4.1"), 4);
   assert.equal(streamHeaderLength("4.0"), 4);
   assert.equal(streamHeaderLength("3.3.1"), 12);
   assert.equal(streamHeaderLength("2.7"), 12);
+
+  // scrcpy 5.x: 4-byte codec_id + 12-byte size packet (0x80000000, width, height) + SPS payload
+  const v5 = Buffer.alloc(20);
+  v5.writeUInt32BE(0x68323634, 0);
+  v5.writeUInt32BE(0x80000000, 4);
+  v5.writeUInt32BE(322, 8);
+  v5.writeUInt32BE(720, 12);
+  v5.writeUInt32BE(0x00000001, 16);
+  const p5 = parseStreamHeader(v5, "5.1");
+  assert.deepEqual(p5.videoDims, { width: 322, height: 720 });
+  assert.deepEqual([...p5.payload], [0x00, 0x00, 0x00, 0x01]);
 
   // scrcpy 4.x: 4-byte codec_id followed immediately by H.264 SPS NAL (00 00 00 01 67 ...)
   const v4 = Buffer.from([0x68, 0x32, 0x36, 0x34, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x2a]);
@@ -190,10 +202,14 @@ test("extractH264Sps finds SPS NAL unit and detects orientation/resolution chang
   assert.equal(extractH264Sps(idrOnly), null);
 });
 
-test("buildFfmpegArgs includes nobuffer and inserts videotoolbox before -f h264 only when hwaccel is true", () => {
+test("buildFfmpegArgs omits nobuffer, uses probesize 32768 and low_delay, and inserts videotoolbox before -f h264 only when hwaccel is true", () => {
   const sw = buildFfmpegArgs();
-  const nobufIdx = sw.indexOf("-fflags");
-  assert.ok(nobufIdx >= 0 && sw[nobufIdx + 1] === "nobuffer");
+  assert.equal(sw.includes("-fflags"), false);
+  assert.equal(sw.includes("nobuffer"), false);
+  const probeIdx = sw.indexOf("-probesize");
+  assert.ok(probeIdx >= 0 && sw[probeIdx + 1] === "32768");
+  const flagsIdx = sw.indexOf("-flags");
+  assert.ok(flagsIdx >= 0 && sw[flagsIdx + 1] === "low_delay");
   assert.equal(sw.includes("-hwaccel"), false);
 
   const hw = buildFfmpegArgs({ hwaccel: true });

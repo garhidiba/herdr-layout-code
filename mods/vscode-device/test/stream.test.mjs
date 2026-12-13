@@ -49,7 +49,10 @@ test("parseArgs parses required and optional iOS stream flags with clamping", ()
 test("buildIosFfmpegArgs produces low-delay H.264 -> MJPEG args with optional videotoolbox hwaccel", () => {
   const sw = buildIosFfmpegArgs();
   assert.equal(sw.includes("-hwaccel"), false);
-  assert.ok(sw.includes("-fflags") && sw.includes("nobuffer"));
+  assert.equal(sw.includes("-fflags"), false);
+  assert.equal(sw.includes("nobuffer"), false);
+  const probeIdx = sw.indexOf("-probesize");
+  assert.ok(probeIdx >= 0 && sw[probeIdx + 1] === "32768");
   assert.ok(sw.includes("-flags") && sw.includes("low_delay"));
   assert.ok(sw.includes("-f") && sw.includes("h264") && sw.includes("mjpeg"));
   assert.equal(sw.at(-1), "pipe:1");
