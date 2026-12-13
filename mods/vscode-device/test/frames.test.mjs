@@ -7,9 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FRAME_RING_KEEP,
+  FRAME_TRAIL_MAX,
   frameSeq,
   advanceFrameState,
   markFrameRendered,
+  visibleFrameLayers,
   createJpegSplitter,
   parseJpegSize,
   parseWmSize,
@@ -329,5 +331,73 @@ test("advanceFrameState expires stale stableFrame/warmingFrame beyond ringKeep a
   assert.equal(reset.stableFrame, null, "sequence reset clears old session stableFrame");
   assert.equal(reset.warmingFrame, null, "sequence reset clears old session warmingFrame");
   assert.equal(reset.warmReady, false);
+  assert.deepEqual(reset.trail, [], "sequence reset clears old session trail");
   assert.equal(reset.frame, "f-000001.jpg");
+});
+
+test("advanceFrameState + visibleFrameLayers keep a monotonic rendered trail during continuous animation", () => {
+  assert.equal(FRAME_TRAIL_MAX, 3);
+  let s;
+  for (let seq = 1; seq <= 6; seq++) {
+    s = advanceFrameState(s, { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1000 + seq * 16 });
+    assert.equal(s.rendered, false);
+    markFrameRendered(s, 1000 + seq * 16, { warmMs: 120 });
+    assert.equal(s.rendered, true);
+  }
+  assert.deepEqual(s.trail, ["f-000003.jpg", "f-000004.jpg", "f-000005.jpg"]);
+  assert.deepEqual(visibleFrameLayers(s), [
+    "f-000001.jpg",
+    "f-000003.jpg",
+    "f-000004.jpg",
+    "f-000005.jpg",
+    "f-000006.jpg",
+  ]);
+
+  // Same-frame metadata update preserves trail and rendered flag
+  const same = advanceFrameState(s, { frame: "f-000006.jpg", deviceWidth: 1080, deviceHeight: 2400, ctrlReady: true, at: 1200 });
+  assert.deepEqual(same.trail, ["f-000003.jpg", "f-000004.jpg", "f-000005.jpg"]);
+  assert.equal(same.rendered, true);
+
+  // Deduplication prefers higher/newer layers and collapses identical frames
+  assert.deepEqual(
+    visibleFrameLayers({
+      stableFrame: "f-000001.jpg",
+      warmingFrame: "f-000005.jpg",
+      trail: ["f-000007.jpg", "f-000008.jpg", "f-000009.jpg"],
+      frame: "f-000010.jpg",
+    }),
+    ["f-000001.jpg", "f-000005.jpg", "f-000007.jpg", "f-000008.jpg", "f-000009.jpg", "f-000010.jpg"],
+  );
+  assert.deepEqual(
+    visibleFrameLayers({
+      stableFrame: "f-000001.jpg",
+      warmingFrame: "f-000001.jpg",
+      trail: ["f-000001.jpg"],
+      frame: "f-000001.jpg",
+    }),
+    ["f-000001.jpg"],
+  );
+});
+
+test("unrendered frames do not pollute trail and ringKeep jump expires stale trail entries", () => {
+  let s = advanceFrameState(undefined, { frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1000 }, { ringKeep: 90 });
+  markFrameRendered(s, 1000, { warmMs: 120 });
+  markFrameRendered(s, 1130, { warmMs: 120 });
+  s = advanceFrameState(s, { frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 1140 }, { ringKeep: 90 });
+  assert.equal(s.stableFrame, "f-000001.jpg");
+  assert.deepEqual(s.trail, ["f-000001.jpg"]);
+
+  // Advance frames 3..10 without calling markFrameRendered() (inactive window)
+  for (let seq = 3; seq <= 10; seq++) {
+    s = advanceFrameState(s, { frame: frameName(seq), deviceWidth: 1080, deviceHeight: 2400, at: 1140 + seq * 100 }, { ringKeep: 90 });
+  }
+  assert.equal(s.stableFrame, "f-000001.jpg");
+  assert.deepEqual(s.trail, ["f-000001.jpg"], "unrendered frames never enter trail");
+  assert.deepEqual(visibleFrameLayers(s), ["f-000001.jpg", "f-000010.jpg"]);
+
+  // Jump >= ringKeep expires stale trail entries
+  const jumped = advanceFrameState(s, { frame: "f-000100.jpg", deviceWidth: 1080, deviceHeight: 2400, at: 5000 }, { ringKeep: 90 });
+  assert.equal(jumped.stableFrame, null);
+  assert.deepEqual(jumped.trail, [], "stale trail entries beyond ringKeep are removed");
+  assert.deepEqual(visibleFrameLayers(jumped), ["f-000100.jpg"]);
 });

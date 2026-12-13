@@ -335,58 +335,66 @@ test("staged device row never renders duplicate controls; non-staged mirror row 
   assert.deepEqual(texts(byId(tree, `mirror-${simKey}`)), ["View"]);
 });
 
-test("triple-layered stage warms frames before promoting stableFrame to avoid decode flicker", async () => {
+test("monotonic layered stage keeps rendered trail underneath current frame and promotes stableFrame after warmMs", async () => {
   const view = setup();
   const key = deviceKey(null, "emulator-5554");
   const dirKey = frameDirKey(null, "emulator-5554");
   const metaPath = `/tmp/herdr-home/mods/vscode-device/.frames/${dirKey}/meta.json`;
   await click(draw(view), `mirror-${key}`);
 
+  const stageImages = (tree) =>
+    byId(tree, "stage-screen").kids
+      .filter((k) => k?.calls?.some(([c]) => c === "image"))
+      .map((k) => [
+        k.calls.find(([c]) => c === "id")?.[1],
+        k.calls.find(([c]) => c === "image")?.[1],
+      ]);
+
   const realNow = Date.now;
   let now = 10000;
   Date.now = () => now;
   try {
-    // Frame 1: only stage-image renders; render() marks f-000001.jpg as warming
+    // Frame 1: only stage-image renders; render() marks f-000001.jpg as warming and rendered
     world.files.set(metaPath, JSON.stringify({ frame: "f-000001.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     let tree = draw(view);
-    assert.equal(byId(tree, "stage-image-prev"), null);
-    assert.equal(byId(tree, "stage-image-warm"), null);
-    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
+    assert.deepEqual(stageImages(tree), [
+      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
+    ]);
     assert.ok(byId(tree, "stage-screen").calls.some(([k]) => k === "relative"));
 
-    // Frame 2 (before warmMs): f-000001.jpg stays underneath as stage-image-warm while f-000002.jpg is on top
-    now += 30;
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000002.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    tree = draw(view);
-    assert.equal(byId(tree, "stage-image-prev"), null);
-    assert.equal(byId(tree, "stage-image-warm").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
-    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
+    // Continuous 60fps frames 2..6 (each rendered): monotonic trail stays immediately underneath current frame
+    for (let seq = 2; seq <= 6; seq++) {
+      now += 16;
+      world.files.set(metaPath, JSON.stringify({ frame: `f-00000${seq}.jpg`, deviceWidth: 1080, deviceHeight: 2400, at: now }));
+      await view.pollFrame(view.activeMirror(), fakeCx());
+      tree = draw(view);
+    }
+    assert.deepEqual(stageImages(tree), [
+      ["stage-image-layer-0", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
+      ["stage-image-layer-1", `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`],
+      ["stage-image-layer-2", `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`],
+      ["stage-image-layer-3", `mods/vscode-device/.frames/${dirKey}/f-000005.jpg`],
+      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000006.jpg`],
+    ]);
+    for (const [id] of stageImages(tree)) {
+      assert.ok(byId(tree, id).calls.some(([k]) => k === "absolute"));
+    }
 
-    // Render runs again after warmMs >= 120ms -> marks f-000001.jpg warmReady; Frame 3 then promotes it to stage-image-prev
+    // Render runs again after warmMs >= 120ms -> marks f-000001.jpg warmReady; Frame 7 promotes it to stableFrame
     now += 120;
     draw(view);
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000003.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
+    world.files.set(metaPath, JSON.stringify({ frame: "f-000007.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
     await view.pollFrame(view.activeMirror(), fakeCx());
     tree = draw(view);
-    const prevImg = byId(tree, "stage-image-prev");
-    const curImg = byId(tree, "stage-image");
-    assert.ok(prevImg, "stable frame renders underneath");
-    assert.equal(byId(tree, "stage-image-warm"), null);
-    assert.equal(prevImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
-    assert.equal(curImg.calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
-    assert.ok(prevImg.calls.some(([k]) => k === "absolute"));
-    assert.ok(curImg.calls.some(([k]) => k === "absolute"));
-
-    // Frame 4 (before warmMs): all three layers stack (prev=f-1, warm=f-3, current=f-4)
-    now += 30;
-    world.files.set(metaPath, JSON.stringify({ frame: "f-000004.jpg", deviceWidth: 1080, deviceHeight: 2400, at: now }));
-    await view.pollFrame(view.activeMirror(), fakeCx());
-    tree = draw(view);
-    assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`);
-    assert.equal(byId(tree, "stage-image-warm").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000003.jpg`);
-    assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`);
+    assert.equal(view.frames.get(key)?.stableFrame, "f-000001.jpg");
+    assert.deepEqual(stageImages(tree), [
+      ["stage-image-layer-0", `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`],
+      ["stage-image-layer-1", `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`],
+      ["stage-image-layer-2", `mods/vscode-device/.frames/${dirKey}/f-000005.jpg`],
+      ["stage-image-layer-3", `mods/vscode-device/.frames/${dirKey}/f-000006.jpg`],
+      ["stage-image", `mods/vscode-device/.frames/${dirKey}/f-000007.jpg`],
+    ]);
   } finally {
     Date.now = realNow;
   }
@@ -446,7 +454,15 @@ test("inactive window throttles frame polling to 100ms, requires render after 18
       await view.pollFrame(view.activeMirror(), fakeCx());
     }
     const tree = draw(view);
-    assert.equal(byId(tree, "stage-image-prev").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`);
+    const renderedImgs = byId(tree, "stage-screen").kids
+      .filter((k) => k?.calls?.some(([c]) => c === "image"))
+      .map((k) => k.calls.find(([c]) => c === "image")?.[1]);
+    assert.deepEqual(renderedImgs, [
+      `mods/vscode-device/.frames/${dirKey}/f-000001.jpg`,
+      `mods/vscode-device/.frames/${dirKey}/f-000002.jpg`,
+      `mods/vscode-device/.frames/${dirKey}/f-000004.jpg`,
+      `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`,
+    ], "unrendered frames 5..11 never enter the rendered layer stack");
     assert.equal(byId(tree, "stage-image").calls.find(([k]) => k === "image")?.[1], `mods/vscode-device/.frames/${dirKey}/f-000012.jpg`);
 
     // Async race: pollFrame finishing after stopOne must not resurrect frames entry

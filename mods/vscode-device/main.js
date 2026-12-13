@@ -14,7 +14,7 @@ import { exec, hc, run, notify, shared, setShared, spaces, layout, theme, props,
 import { createWatcher, stopMirror, STATE, MIRRORS, FOCUS, KICK, COLUMN, PASS_MS } from "./watch.js";
 import { deviceKey, deviceName, deviceKind, stateNote, isReady } from "./devices.js";
 import { mirrorReach, popoutArgv, popoutName, hcRunArgs, parseTunnel, fnv } from "./remote.js";
-import { frameDirKey, frameRelPath, advanceFrameState, markFrameRendered } from "./frames.js";
+import { frameDirKey, frameRelPath, advanceFrameState, markFrameRendered, visibleFrameLayers } from "./frames.js";
 import { fitStageSize, targetMaxSize, mapPointerToDevice, classifyGesture, scrollToSwipe } from "./pointer.js";
 import { keyCommand, powerCommand, rotateCommand, screenshotCommand, shotName, linkCommand, logArgv, simulatorCommand,
   tapCommand, swipeCommand, REDUCE_MOTION } from "./actions.js";
@@ -97,7 +97,7 @@ export default class Devices extends View {
     this.listDrag = null;              // { axis: "x" | "y", start, orig } while dragging list sash
     this.width = null;
     this.height = null;
-    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, warmReady, deviceWidth, deviceHeight, at }
+    this.frames = new Map();           // deviceKey -> { frame, stableFrame, warmingFrame, warmingAt, warmReady, trail, rendered, deviceWidth, deviceHeight, at }
     this.down = null;                  // active pointer press on the stage screen
     this.screenBounds = null;          // cached stage-hit bounds for move/release fallback
     this.lastMoveAt = 0;               // pointer move throttle timestamp
@@ -410,11 +410,13 @@ export default class Devices extends View {
         : null;
 
       if (live && meta) markFrameRendered(meta, Date.now(), { warmMs: this.framePollPolicy().warmMs });
+      const layers = live ? visibleFrameLayers(meta) : [];
       const screenBox = div().id("stage-screen").w(fit.width).h(fit.height).relative().flex().items_center().justify_center()
         .rounded(8).overflow_hidden().bg("#111318").border_1().border_color(t.border)
-        .when(live && Boolean(meta?.stableFrame) && meta.stableFrame !== meta.frame, el => el.child(image(frameRelPath(dirKey, meta.stableFrame)).id("stage-image-prev").absolute().left(0).top(0).size_full()))
-        .when(live && Boolean(meta?.warmingFrame) && meta.warmingFrame !== meta.frame && meta.warmingFrame !== meta.stableFrame, el => el.child(image(frameRelPath(dirKey, meta.warmingFrame)).id("stage-image-warm").absolute().left(0).top(0).size_full()))
-        .when(live, el => el.child(image(frameRelPath(dirKey, meta.frame)).id("stage-image").absolute().left(0).top(0).size_full()))
+        .when(live, el => el.children(layers.map((file, i) =>
+          image(frameRelPath(dirKey, file))
+            .id(i === layers.length - 1 ? "stage-image" : `stage-image-layer-${i}`)
+            .absolute().left(0).top(0).size_full())))
         .when(!live, el => el.child(div().text_size(12).text_color(t.dim)
           .when(!this.reduce, s => s.loop("opacity", { from: 0.45, to: 1, period: 1100 }))
           .child("Starting screen…")))
