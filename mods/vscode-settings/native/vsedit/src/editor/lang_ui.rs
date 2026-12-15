@@ -167,7 +167,7 @@ pub struct LangState {
     actions: Vec<Action>,
     /// Show CodeLens Commands' choices.
     lens_pick: Vec<LensItem>,
-    rename: Option<Ctx>,
+    rename: Option<(Ctx, u64)>,
     change_all: Option<ChangeAll>,
     /// After an install was started: (kind, label, next look for the server, when to stop looking).
     installing: Option<(&'static str, &'static str, Instant, Instant)>,
@@ -280,10 +280,7 @@ impl Editor {
 
     /// The current file's language session (created on first use).
     pub fn session(&mut self) -> Session {
-        if self.lang.session.is_none() {
-            self.lang.session = Some(Session::new(&self.file, self.scope.as_deref()));
-        }
-        self.lang.session.clone().unwrap()
+        self.lang.session.get_or_insert_with(|| Session::new(&self.file, self.scope.as_deref())).clone()
     }
     pub fn can(&mut self, op: &str) -> bool {
         self.session().can(op)
@@ -291,12 +288,12 @@ impl Editor {
 
     // ----- positions: the servers count UTF-16 columns -----
     pub fn p16(&self, p: Pos) -> P16 {
-        let l = p.line.min(self.buf.lines.len() - 1);
-        p16(l, u16_of(&self.buf.lines[l], p.col))
+        let l = p.line.min(self.buf.lines.len().saturating_sub(1));
+        self.buf.lines.get(l).map_or(p16(0, 0), |t| p16(l, u16_of(t, super::clamp_char_boundary(t, p.col))))
     }
     pub fn pos16(&self, p: P16) -> Pos {
-        let l = p.line.min(self.buf.lines.len() - 1);
-        pos(l, byte_of(&self.buf.lines[l], p.col))
+        let l = p.line.min(self.buf.lines.len().saturating_sub(1));
+        self.buf.lines.get(l).map_or(pos(0, 0), |t| pos(l, byte_of(t, p.col)))
     }
     pub fn lang_ctx(&mut self, p: Pos) -> Ctx {
         let (s, e) = self.range();
@@ -357,10 +354,13 @@ impl Editor {
     // ----- definitions, references, calls -----
     /// mode 0: go (a list of several in the panel), 1: peek, 2: the panel.
     fn go_to(&mut self, kind: &'static str, mode: u8) {
-        let (s, ctx) = (self.session(), self.lang_ctx(self.head()));
+        let (s, ctx, file, version) = (self.session(), self.lang_ctx(self.head()), self.file.clone(), self.buf.version);
         self.track(
             move || s.locate(kind, &ctx),
             move |ed, locs| {
+                if ed.file != file || ed.buf.version != version {
+                    return;
+                }
                 if locs.is_empty() {
                     let w = ed.word_at(ed.head()).map(|w| w.0);
                     return ed.warn(format!("No {} found{}", not_found(kind), w.map_or(String::new(), |w| format!(" for '{w}'"))));
@@ -385,11 +385,14 @@ impl Editor {
         );
     }
     fn call_hierarchy(&mut self, dir: &'static str, ctx: Ctx) {
-        let s = self.session();
+        let (s, file, version) = (self.session(), self.file.clone(), self.buf.version);
         let c = ctx.clone();
         self.track(
             move || s.calls(&c, dir),
             move |ed, mut items| {
+                if ed.file != file || ed.buf.version != version {
+                    return;
+                }
                 for it in &mut items {
                     if let Some(n) = it.name.as_mut().filter(|n| n.contains('/')) {
                         *n = Path::new(n.as_str()).file_name().map_or(n.clone(), |f| f.to_string_lossy().into_owned());
@@ -435,8 +438,9 @@ impl Editor {
     /// Opens a result (UTF-16 column), remembering where we were.
     pub fn jump_to(&mut self, l: &Loc) {
         if self.open(&l.file, None, true) {
-            let line = l.line.min(self.buf.lines.len() - 1);
-            let at = pos(line, byte_of(&self.buf.lines[line], l.col));
+            let line = l.line.min(self.buf.lines.len().saturating_sub(1));
+            let col = self.buf.lines.get(line).map_or(0, |t| byte_of(t, l.col));
+            let at = pos(line, col);
             self.move_to(at, false);
             let v = self.view_row(at) as i64 - (self.height() / 3) as i64;
             self.scroll_to(v, None);
@@ -469,18 +473,21 @@ impl Editor {
         if !self.session().renames() {
             return self.change_all("Rename (whole word, this file)");
         }
-        self.ls.rename = Some(self.lang_ctx(self.head()));
+        self.ls.rename = Some((self.lang_ctx(self.head()), self.buf.version));
         let mut input = Input::new("Enter to Rename, Esc to Cancel", &word, IAct::Rename(word.clone()));
         input.at = Some(self.inline_at(start));
         self.popup = Some(Popup::Input(input));
     }
     pub(super) fn rename_to(&mut self, old: &str, name: String) {
-        let Some(ctx) = self.ls.rename.take() else { return };
-        if name.is_empty() || name == old {
+        let Some((ctx, version)) = self.ls.rename.take() else { return };
+        if name.is_empty() || name == old || self.file != ctx.file || self.buf.version != version {
             return;
         }
-        let s = self.session();
-        self.track(move || s.rename(&ctx, &name), |ed, ws| {
+        let (s, file) = (self.session(), ctx.file.clone());
+        self.track(move || s.rename(&ctx, &name), move |ed, ws| {
+            if ed.file != file || ed.buf.version != version {
+                return;
+            }
             let r = ed.apply_edit(&ws);
             ed.report_edit(&r, "Renamed");
         });
@@ -543,11 +550,20 @@ impl Editor {
 
     // ----- edits from the servers -----
     fn byte_edits(lines: &[String], edits: &[TextEdit]) -> Vec<Edit> {
+        if lines.is_empty() {
+            return vec![];
+        }
         let at = |p: P16| {
             let l = p.line.min(lines.len() - 1);
             pos(l, byte_of(&lines[l], p.col))
         };
-        E::last_first(edits).into_iter().map(|e| edit(at(e.start), at(e.end), e.text.replace("\r\n", "\n").replace('\r', "\n"))).collect()
+        E::last_first(edits)
+            .into_iter()
+            .filter_map(|e| {
+                let (a, b) = (at(e.start), at(e.end));
+                (a <= b).then(|| edit(a, b, e.text.replace("\r\n", "\n").replace('\r', "\n")))
+            })
+            .collect()
     }
     /// Text edits on the current file as one undo step.
     pub fn apply_local_edits(&mut self, edits: &[TextEdit]) {
@@ -661,8 +677,11 @@ impl Editor {
     // ----- code actions, quick fix, the light bulb -----
     pub(super) fn apply_action(&mut self, i: usize) {
         let Some(a) = self.ls.actions.get(i).cloned() else { return };
-        let s = self.session();
-        self.track(move || s.resolve(&a), |ed, ws| {
+        let (s, file, version) = (self.session(), self.file.clone(), self.buf.version);
+        self.track(move || s.resolve(&a), move |ed, ws| {
+            if ed.file != file || ed.buf.version != version {
+                return;
+            }
             let r = ed.apply_edit(&ws);
             if !r.failed.is_empty() {
                 ed.report_edit(&r, "Applied");
@@ -670,8 +689,11 @@ impl Editor {
         });
     }
     fn code_actions(&mut self, kind: &'static str) {
-        let (s, ctx) = (self.session(), self.lang_ctx(self.head()));
+        let (s, ctx, file, version) = (self.session(), self.lang_ctx(self.head()), self.file.clone(), self.buf.version);
         self.track(move || s.actions(kind, &ctx), move |ed, list| {
+            if ed.file != file || ed.buf.version != version {
+                return;
+            }
             if list.is_empty() {
                 return ed.warn(if kind == "refactor" { "No refactorings available" } else { "No source actions available" });
             }
@@ -756,7 +778,7 @@ impl Editor {
         let line = self.head().line;
         let mut ctx = self.lang_ctx(self.head());
         ctx.diagnostics = self.problems().into_iter().filter(|d| d.start.line <= line && d.end.line >= line).map(|p| p.diag).collect();
-        ctx.sel = (p16(line, 0), self.p16(pos(line, self.buf.lines[line].len())));
+        ctx.sel = (p16(line, 0), self.p16(pos(line, self.buf.lines.get(line).map_or(0, String::len))));
         let s = self.session();
         self.spawn(move || s.actions("quickFix", &ctx), move |ed, r| {
             if let (Some(b), Ok(f)) = (ed.ls.bulb.as_mut(), r) {
@@ -803,17 +825,21 @@ impl Editor {
         let over_text = self.prompt.is_none() && self.ls.peek.is_none() && m.x > gw && m.y >= 2 && m.y <= self.height() as i32 + 1 && self.lens_row_at(m.y).is_none();
         let mut w = None;
         if over_text {
-            let p = self.cell_to_pos(m.x, m.y);
+            let raw = self.cell_to_pos(m.x, m.y);
+            let p = self.buf.clamp(raw);
             let x = self.row_pos(p).1;
-            let t = &self.buf.lines[p.line];
+            let t = self.buf.lines.get(p.line).map(String::as_str).unwrap_or("");
             let over = p.col < t.len() && x as i64 == self.left as i64 + m.x as i64 - 1 - gw as i64;
             if over {
-                let word = t[p.col..].chars().next().is_some_and(crate::decorations::is_word_char);
+                let word = t.get(p.col..).and_then(|s| s.chars().next()).is_some_and(crate::decorations::is_word_char);
                 w = if word { self.word_at(p).map(|w| (p, w.1)) } else if !self.problems_at(p).is_empty() { Some((p, p)) } else { None };
             }
         }
         // Ctrl (⌘ when the terminal reports it) over a word: underlined like a link, a click goes to its definition
-        let on_word = |ed: &Editor, p: Pos| ed.buf.lines[p.line][p.col..].chars().next().is_some_and(crate::decorations::is_word_char);
+        let on_word = |ed: &Editor, p: Pos| {
+            let p = ed.buf.clamp(p);
+            ed.buf.lines.get(p.line).and_then(|l| l.get(p.col..)).and_then(|s| s.chars().next()).is_some_and(crate::decorations::is_word_char)
+        };
         let link = w.filter(|(p, _)| m.ctrl && on_word(self, *p) && self.can("definition")).and_then(|(p, _)| self.word_at(p)).map(|(_, s, e)| (s.line, s.col, e.col));
         let mut frame = link != self.ls.link;
         self.ls.link = link;
@@ -855,7 +881,11 @@ impl Editor {
         let mut items: Vec<Problem> = list
             .iter()
             .filter(|d| d.severity <= 3)
-            .map(|d| Problem { start: self.pos16(d.start), end: self.pos16(d.end), severity: d.severity, message: d.message.clone(), source: d.source.clone(), diag: d.clone() })
+            .map(|d| {
+                let start = self.pos16(d.start);
+                let end = self.pos16(d.end).max(start);
+                Problem { start, end, severity: d.severity, message: d.message.clone(), source: d.source.clone(), diag: d.clone() }
+            })
             .collect();
         items.sort_by(|a, b| a.start.cmp(&b.start).then(a.severity.cmp(&b.severity)));
         self.ls.problems = Some((id, self.buf.version, items.clone()));
@@ -866,8 +896,8 @@ impl Editor {
         if line < d.start.line || line > d.end.line {
             return None;
         }
-        let mut from = if line == d.start.line { d.start.col } else { 0 };
-        let mut to = if line == d.end.line { d.end.col } else { text.len() };
+        let mut from = if line == d.start.line { super::clamp_char_boundary(text, d.start.col) } else { 0 };
+        let mut to = if line == d.end.line { super::clamp_char_boundary(text, d.end.col) } else { text.len() };
         if from >= to && d.start.line == d.end.line {
             if from < text.len() {
                 to = crate::width::next_index(text, from);
@@ -880,7 +910,7 @@ impl Editor {
     }
     /// The problems at p (ends included), the most severe first.
     pub fn problems_at(&mut self, p: Pos) -> Vec<Problem> {
-        let text = self.buf.lines[p.line].clone();
+        let Some(text) = self.buf.lines.get(p.line).cloned() else { return vec![] };
         let mut out: Vec<Problem> = self.problems().into_iter().filter(|d| Editor::problem_span(d, p.line, &text).is_some_and(|(f, t)| p.col >= f && p.col <= t)).collect();
         out.sort_by_key(|d| d.severity);
         out
@@ -966,15 +996,16 @@ impl Editor {
         let root = self.root();
         if self.ls.ws.as_ref().is_none_or(|w| w.query != query || w.root != root) {
             self.ls.ws = Some(WsQuery { query: query.to_string(), root: root.clone(), result: None });
-            let (s, ctx, q) = (self.session(), self.lang_ctx(self.head()), query.to_string());
+            let (s, ctx, q, root_asked) = (self.session(), self.lang_ctx(self.head()), query.to_string(), root.clone());
             let asked = q.clone();
             self.spawn(move || s.workspace_symbols(&ctx, &asked), move |ed, r| {
-                if let Some(w) = ed.ls.ws.as_mut().filter(|w| w.query == q) {
+                if let Some(w) = ed.ls.ws.as_mut().filter(|w| w.query == q && w.root == root_asked) {
                     w.result = Some(r);
                 }
             });
         }
-        match &self.ls.ws.as_ref().unwrap().result {
+        let Some(ws) = self.ls.ws.as_ref() else { return vec![] };
+        match &ws.result {
             None => vec![item("Searching symbols…", PAct::Nothing)],
             Some(Err(e)) => vec![item(e.clone(), PAct::Nothing)],
             Some(Ok(list)) => list
@@ -1111,7 +1142,7 @@ impl Editor {
     fn smart_select(&mut self, dir: i32) {
         let (a, b) = self.range();
         if let Some((file, version, chain, index)) = self.ls.smart.as_mut() {
-            if *file == self.file && *version == self.buf.version && chain[*index] == (a, b) {
+            if *file == self.file && *version == self.buf.version && chain.get(*index) == Some(&(a, b)) {
                 let i = *index as i64 + dir as i64;
                 if i < 0 || i as usize >= chain.len() {
                     return;
@@ -1129,7 +1160,7 @@ impl Editor {
         let own = {
             let (code, hl) = (self.is_code(), &self.hl);
             let lines = &self.buf.lines;
-            let string = |line: usize, col: usize| string_at(hl.line(line), &lines[line], col);
+            let string = |line: usize, col: usize| lines.get(line).and_then(|t| string_at(hl.line(line), t, col));
             smartselect::fallback_ranges(lines, self.head(), &code, &string)
         };
         let (version, file, sel) = (self.buf.version, self.file.clone(), self.sel);
@@ -1137,7 +1168,7 @@ impl Editor {
             if ed.file != file || ed.buf.version != version || ed.sel != sel {
                 return; // the cursor moved meanwhile
             }
-            let mut ranges: Vec<smartselect::Range> = server.into_iter().map(|(s, e)| (ed.pos16(s), ed.pos16(e))).collect();
+            let mut ranges: Vec<smartselect::Range> = server.into_iter().map(|(s, e)| (ed.pos16(s), ed.pos16(e))).filter(|(s, e)| s <= e).collect();
             ranges.extend(own);
             ed.ls.smart = Some((file, version, smartselect::chain((a, b), &ranges), 0));
             ed.smart_select(1);
@@ -1231,8 +1262,11 @@ impl Editor {
         }
         if self.ls.refs.as_ref().is_none_or(|r| r.0 != key) {
             self.ls.refs = Some((key.to_string(), None));
-            let (s, ctx, k) = (self.session(), self.lang_ctx(self.head()), key.to_string());
+            let (s, ctx, k, file, version) = (self.session(), self.lang_ctx(self.head()), key.to_string(), self.file.clone(), self.buf.version);
             self.spawn(move || s.references_at(&ctx), move |ed, r| {
+                if ed.file != file || ed.buf.version != version {
+                    return;
+                }
                 if let Some(refs) = ed.ls.refs.as_mut().filter(|r| r.0 == k) {
                     refs.1 = Some(r.and_then(Result::ok));
                 }
@@ -1246,9 +1280,9 @@ impl Editor {
         let mut out: Vec<(crate::decorations::Hit, bool)> = list
             .iter()
             .filter(|r| r.start.line == r.end.line && r.end.col > r.start.col && r.start.line < self.buf.lines.len())
-            .map(|r| {
+            .filter_map(|r| {
                 let (a, b) = (self.pos16(r.start), self.pos16(r.end));
-                ((a.line, a.col, b.col.saturating_sub(a.col)), r.write)
+                (b.col > a.col).then_some(((a.line, a.col, b.col - a.col), r.write))
             })
             .collect();
         out.sort();
@@ -1340,4 +1374,44 @@ fn string_at(tokens: Option<&crate::highlight::Tokens>, text: &str, col: usize) 
         e += 1;
     }
     Some((tk[s].0 as usize, tk.get(e + 1).map_or(text.len(), |t| t.0 as usize)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file::Doc;
+    use crate::highlight::Highlight;
+    use crate::lang::Resolve;
+    use serde_json::Value;
+
+    fn test_editor(file: &str, lines: &[&str]) -> Editor {
+        crate::editor::tests::scratch();
+        let vscode = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../vscode-viewer/vscode");
+        let doc = Doc { lines: lines.iter().map(|s| s.to_string()).collect(), ..Doc::empty() };
+        let mut ed = Editor::new(PathBuf::from(file), doc, Highlight::start(vscode.clone(), || {}), Value::Null, &Value::Null, vscode, "theme.json".into());
+        let buf_lines = ed.buf.lines.clone();
+        ed.hl.reset(ed.scope.as_deref(), &buf_lines);
+        ed
+    }
+
+    #[test]
+    fn stale_apply_action_and_rename_are_dropped_when_buffer_version_advances() {
+        let mut ed = test_editor("/tmp/stale-action-guard.txt", &["foo bar"]);
+        let stale_ws = vec![(ed.file.clone(), vec![TextEdit { start: p16(0, 0), end: p16(0, 3), text: "STALE".into() }])];
+        ed.ls.actions = vec![Action { title: "fix".into(), preferred: false, resolve: Resolve::Edit(stale_ws) }];
+        // Start async resolve at version 0, then mutate buffer before the job runs.
+        ed.apply_action(0);
+        ed.typed("!");
+        assert!(ed.wait_jobs(2000), "apply_action job should arrive");
+        assert_eq!(ed.buf.lines, vec!["!foo bar"], "stale code action edit must not overwrite newer buffer");
+
+        // Stale rename_to with older captured version must be ignored before spawning.
+        let stale_ver = ed.buf.version;
+        let ctx = ed.lang_ctx(ed.head());
+        ed.ls.rename = Some((ctx, stale_ver));
+        ed.typed("?");
+        ed.rename_to("foo", "baz".into());
+        assert!(!ed.wait_jobs(50), "stale rename_to must not spawn a job");
+        assert_eq!(ed.buf.lines, vec!["!?foo bar"]);
+    }
 }

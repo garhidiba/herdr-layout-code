@@ -51,7 +51,12 @@ fn lsp(p: P16) -> Value {
 }
 
 fn edits_of(list: &Value) -> Vec<TextEdit> {
-    list.as_array().into_iter().flatten().map(|e| TextEdit { start: lsp_pos(&e["range"]["start"]), end: lsp_pos(&e["range"]["end"]), text: e["newText"].as_str().unwrap_or("").into() }).collect()
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["range"].is_object())
+        .map(|e| TextEdit { start: lsp_pos(&e["range"]["start"]), end: lsp_pos(&e["range"]["end"]), text: e["newText"].as_str().unwrap_or("").into() })
+        .collect()
 }
 
 /// Location | Location[] | LocationLink[] -> locations.
@@ -254,11 +259,13 @@ impl Lsp {
         std::thread::spawn(move || {
             let r = me.request("initialize", init, Duration::from_secs(60));
             if let Ok(r) = &r {
-                *me.caps.lock().unwrap() = Some(if r["capabilities"].is_object() { r["capabilities"].clone() } else { json!({}) });
+                if let Ok(mut caps) = me.caps.lock() {
+                    *caps = Some(if r["capabilities"].is_object() { r["capabilities"].clone() } else { json!({}) });
+                }
                 me.notify("initialized", json!({}));
             }
             let (m, cv) = &me.ready;
-            *m.lock().unwrap() = true;
+            *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cv.notify_all();
         });
         Some(s)
@@ -282,7 +289,7 @@ impl Lsp {
 
     /// Until the server answered initialize, every operation is assumed available.
     pub fn can(&self, op: &str) -> bool {
-        let caps = self.caps.lock().unwrap();
+        let Ok(caps) = self.caps.lock() else { return false };
         let Some(c) = caps.as_ref() else { return true };
         capability(op).is_some_and(|k| !matches!(c[k], Value::Null | Value::Bool(false)))
     }
@@ -319,8 +326,13 @@ impl Lsp {
         }
         if m["method"] == "textDocument/publishDiagnostics" {
             if let Some(f) = m["params"]["uri"].as_str().and_then(file_of) {
-                self.diags.lock().unwrap().insert(f, Arc::new(diagnostics_of(&m["params"])));
-                diagnosed();
+                let cur = self.docs.lock().ok().and_then(|d| d.get(&f).map(|(v, _)| *v));
+                if !is_stale_diag_version(&m["params"], cur) {
+                    if let Ok(mut diags) = self.diags.lock() {
+                        diags.insert(f, Arc::new(diagnostics_of(&m["params"])));
+                    }
+                    diagnosed();
+                }
             }
         }
     }
@@ -331,16 +343,19 @@ impl Lsp {
         let result = match m["method"].as_str().unwrap_or("") {
             "workspace/configuration" => Value::Array(params["items"].as_array().into_iter().flatten().map(|_| json!({})).collect()),
             "workspace/applyEdit" => {
+                let stale = self.docs.lock().ok().is_some_and(|docs| is_stale_workspace_edit(&params["edit"], &docs));
                 let ws = workspace_edit(&params["edit"]);
-                let allowed = ws.iter().all(|(file, _)| in_workspace(&self.root, file));
+                let allowed = !stale && ws.iter().all(|(file, _)| in_workspace(&self.root, file));
                 json!({ "applied": allowed && apply_edit(ws) })
             }
             "workspace/workspaceFolders" => json!([{ "uri": uri(&self.root), "name": self.root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default() }]),
             "client/registerCapability" => {
-                if let Some(c) = self.caps.lock().unwrap().as_mut() {
-                    for r in params["registrations"].as_array().into_iter().flatten() {
-                        if let Some(k) = r["method"].as_str().and_then(op_of_method).and_then(capability) {
-                            c[k] = json!(true);
+                if let Ok(mut caps) = self.caps.lock() {
+                    if let Some(c) = caps.as_mut() {
+                        for r in params["registrations"].as_array().into_iter().flatten() {
+                            if let Some(k) = r["method"].as_str().and_then(op_of_method).and_then(capability) {
+                                c[k] = json!(true);
+                            }
                         }
                     }
                 }
@@ -353,7 +368,7 @@ impl Lsp {
 
     pub fn sync(&self, file: &Path, text: &str, scope: Option<&str>) -> Result<(), String> {
         self.wait_ready()?;
-        let mut docs = self.docs.lock().unwrap();
+        let mut docs = self.docs.lock().map_err(|e| e.to_string())?;
         match docs.get_mut(file) {
             Some((_, t)) if t == text => {}
             Some((v, t)) => {
@@ -369,7 +384,7 @@ impl Lsp {
         Ok(())
     }
     pub fn saved(&self, file: &Path) {
-        if self.docs.lock().unwrap().contains_key(file) {
+        if self.docs.lock().is_ok_and(|d| d.contains_key(file)) {
             self.notify("textDocument/didSave", json!({ "textDocument": { "uri": uri(file) } }));
         }
     }
@@ -427,7 +442,7 @@ impl Lsp {
             self.call("workspace/executeCommand", json!({ "command": cmd, "arguments": a["arguments"] }))?;
             return Ok(vec![]);
         }
-        let resolves = self.caps.lock().unwrap().as_ref().is_some_and(|c| c["codeActionProvider"]["resolveProvider"] == json!(true));
+        let resolves = self.caps.lock().ok().and_then(|c| c.as_ref().map(|c| c["codeActionProvider"]["resolveProvider"] == json!(true))).unwrap_or(false);
         let action = if a["edit"].is_null() && a["command"].is_null() && resolves { self.call("codeAction/resolve", a.clone())? } else { a.clone() };
         let ws = workspace_edit(&action["edit"]);
         if action["command"].is_object() {
@@ -471,7 +486,7 @@ impl Lsp {
     /// left out.
     pub fn lenses(&self, ctx: &Ctx) -> Result<Vec<Lens>, String> {
         let list = self.optional("codeLens", "textDocument/codeLens", json!({ "textDocument": { "uri": uri(&ctx.file) } }))?;
-        let resolves = self.caps.lock().unwrap().as_ref().is_some_and(|c| c["codeLensProvider"]["resolveProvider"] == true);
+        let resolves = self.caps.lock().ok().and_then(|c| c.as_ref().map(|c| c["codeLensProvider"]["resolveProvider"] == true)).unwrap_or(false);
         let mut out = vec![];
         for l in list.as_array().into_iter().flatten().filter(|l| l["range"].is_object()).take(200) {
             let l = if l["command"].is_null() && resolves { self.call("codeLens/resolve", l.clone()).unwrap_or_else(|_| l.clone()) } else { l.clone() };
@@ -550,6 +565,20 @@ fn numbers(v: &Value) -> Vec<u32> {
     v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| n as u32).collect()
 }
 
+/// True when `publishDiagnostics` carries an older document `version` than what we synced.
+fn is_stale_diag_version(params: &Value, current_version: Option<i64>) -> bool {
+    matches!((params["version"].as_i64(), current_version), (Some(v), Some(cur)) if v < cur)
+}
+
+/// True when any `documentChanges` entry specifies a `textDocument.version` that mismatches our synced version.
+fn is_stale_workspace_edit(we: &Value, docs: &HashMap<PathBuf, (i64, String)>) -> bool {
+    we["documentChanges"].as_array().into_iter().flatten().any(|dc| {
+        let Some(ver) = dc["textDocument"]["version"].as_i64() else { return false };
+        let Some(f) = dc["textDocument"]["uri"].as_str().and_then(file_of) else { return false };
+        docs.get(&f).is_some_and(|(cur, _)| ver != *cur)
+    })
+}
+
 /// True when `file` resolves inside `root` (following symlinks via `canonicalize` so escapes are blocked).
 pub(crate) fn in_workspace(root: &Path, file: &Path) -> bool {
     let Ok(root) = std::fs::canonicalize(root) else { return false };
@@ -624,5 +653,46 @@ mod tests {
             assert!(!in_workspace(&root, &link));
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stale_diagnostics_and_workspace_edits_are_rejected_and_malformed_edits_skipped() {
+        assert!(is_stale_diag_version(&json!({ "version": 2 }), Some(3)));
+        assert!(!is_stale_diag_version(&json!({ "version": 3 }), Some(3)));
+        assert!(!is_stale_diag_version(&json!({ "version": 4 }), Some(3)));
+        assert!(!is_stale_diag_version(&json!({}), Some(3)));
+        assert!(!is_stale_diag_version(&json!({ "version": 1 }), None));
+
+        let mut docs = HashMap::new();
+        docs.insert(PathBuf::from("/tmp/a.rs"), (5, "fn main() {}".into()));
+        let stale_we = json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///tmp/a.rs", "version": 4 },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        });
+        let fresh_we = json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///tmp/a.rs", "version": 5 },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        });
+        let unversioned_we = json!({
+            "documentChanges": [{
+                "textDocument": { "uri": "file:///tmp/a.rs", "version": null },
+                "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }, "newText": "x" }]
+            }]
+        });
+        assert!(is_stale_workspace_edit(&stale_we, &docs));
+        assert!(!is_stale_workspace_edit(&fresh_we, &docs));
+        assert!(!is_stale_workspace_edit(&unversioned_we, &docs));
+
+        let mixed = json!([
+            { "newText": "missing range" },
+            { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 2 } }, "newText": "ok" }
+        ]);
+        let parsed = edits_of(&mixed);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].text, "ok");
     }
 }

@@ -4211,4 +4211,26 @@ pub(crate) mod tests {
         ed.inline_cycle(1);
         ed.inline_accept(0);
     }
+
+    #[test]
+    fn stale_lsp_ranges_and_utf8_positions_do_not_corrupt_or_panic() {
+        use crate::lang::edits::{p16, TextEdit};
+        use crate::lang::Diag;
+
+        let mut ed = editor("/tmp/stale-lsp-ranges.txt", &["alpha", "beta"]);
+        ed.apply_local_edits(&[
+            TextEdit { start: p16(99, 99), end: p16(0, 0), text: "INVERTED".into() }, // inverted -> skipped
+            TextEdit { start: p16(0, 99), end: p16(0, 120), text: "!".into() }, // out of bounds -> clamped to end of line 0
+        ]);
+        assert_eq!(text(&ed), vec!["alpha!", "beta"]);
+
+        let mut ed3 = editor("/tmp/stale-lsp-utf8.txt", &["한글🚀"]);
+        assert_eq!(ed3.p16(pos(0, 1)), p16(0, 0)); // mid '한' clamps to 0
+        assert_eq!(ed3.p16(pos(99, 99)), p16(0, 4)); // UTF-16 length of "한글🚀" is 1 + 1 + 2 = 4
+        assert_eq!(ed3.pos16(p16(99, 99)), pos(0, "한글🚀".len()));
+        let diag = Diag { start: p16(0, 0), end: p16(0, 1), severity: 1, message: "err".into(), source: "test".into(), code: None, raw: Value::Null };
+        let prob = Problem { start: pos(0, 1), end: pos(0, 5), severity: 1, message: "err".into(), source: "test".into(), diag };
+        assert_eq!(Editor::problem_span(&prob, 0, "한글🚀"), Some((0, 3)));
+        assert_eq!(ed3.problems_at(pos(99, 99)).len(), 0);
+    }
 }
