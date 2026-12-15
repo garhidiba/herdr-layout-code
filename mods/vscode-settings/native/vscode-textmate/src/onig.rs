@@ -75,9 +75,13 @@ fn encode(region: *const ffi::OnigRegion, index: usize) -> Option<Match> {
 
 impl Scanner {
     pub fn new(patterns: &[String]) -> Result<Scanner, String> {
-        INIT.call_once(|| unsafe {
-            let mut encs = [ptr::addr_of_mut!(ffi::OnigEncodingUTF8)];
-            ffi::onig_initialize(encs.as_mut_ptr(), 1);
+        INIT.call_once(|| {
+            // SAFETY: called once via `Once` before compiling any regex; `encs` points to a valid
+            // single-element array containing Oniguruma's static UTF-8 encoding descriptor.
+            unsafe {
+                let mut encs = [ptr::addr_of_mut!(ffi::OnigEncodingUTF8)];
+                ffi::onig_initialize(encs.as_mut_ptr(), 1);
+            }
         });
         let mut regexes: Vec<Regex> = Vec::with_capacity(patterns.len());
         for p in patterns {
@@ -107,9 +111,11 @@ impl Scanner {
                 }
                 return Err(msg);
             }
+            // SAFETY: `onig_region_new` allocates a fresh Oniguruma match region (null on OOM, checked on use).
+            let region = unsafe { ffi::onig_region_new() };
             regexes.push(Regex {
                 reg,
-                region: unsafe { ffi::onig_region_new() },
+                region,
                 has_g_anchor: bytes.windows(2).any(|w| w == b"\\G"),
                 last_id: 0,
                 last_pos: 0,
@@ -138,17 +144,22 @@ impl Scanner {
     /// `findNextOnigScannerMatch` with option 0 (vscode-textmate never passes find options).
     pub fn find_next_match(&mut self, s: &OnigString, position: usize) -> Option<Match> {
         let data = s.content.as_bytes();
-        let (start, end) = (data.as_ptr(), unsafe { data.as_ptr().add(data.len()) });
+        let start = data.as_ptr();
+        // SAFETY: `data.len()` is the exact byte length of `data`, so `start.add(data.len())` is the one-past-the-end pointer.
+        let end = unsafe { start.add(data.len()) };
+        // SAFETY: `position.min(data.len()) <= data.len()`, so `at` lies within `[start, end]`.
         let at = unsafe { start.add(position.min(data.len())) };
         let option = ffi::ONIG_OPTION_NONE;
         if data.len() < 1000 {
             let mut location: c_int = 0;
-            // SAFETY: all pointers lie within `data`.
+            // SAFETY: `self.rset` is a valid regset owned by `self`, and `start`, `at`, `end` lie within `data`.
             let best = unsafe { ffi::onig_regset_search(self.rset, start, end, at, end, ffi::OnigRegSetLead_ONIG_REGSET_POSITION_LEAD, option, &mut location) };
             if best < 0 {
                 return None;
             }
-            return encode(unsafe { ffi::onig_regset_get_region(self.rset, best) }, best as usize);
+            // SAFETY: `best >= 0` is a valid pattern index returned by `onig_regset_search` on `self.rset`.
+            let region = unsafe { ffi::onig_regset_get_region(self.rset, best) };
+            return encode(region, best as usize);
         }
         let position = position as i32;
         let mut best: Option<(usize, i32)> = None;
@@ -186,14 +197,16 @@ impl Regex {
                 if !self.last_matched {
                     return false;
                 }
-                // SAFETY: last_matched means the region was filled by the previous search.
-                if !self.region.is_null()
-                    && unsafe {
+                if !self.region.is_null() {
+                    // SAFETY: `self.region` is non-null and was populated by the previous successful `onig_search`;
+                    // `reg.beg` is checked non-null and `reg.num_regs > 0` before dereferencing entry 0.
+                    let cached_hit = unsafe {
                         let reg = &*self.region;
                         reg.num_regs > 0 && !reg.beg.is_null() && *reg.beg >= position
+                    };
+                    if cached_hit {
+                        return true;
                     }
-                {
-                    return true;
                 }
             }
             self.last_id = id;

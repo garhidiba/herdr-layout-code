@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 onig_sys = { version = "=69.8.1", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

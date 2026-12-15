@@ -136,10 +136,10 @@ pub fn serve(stream: TcpStream, mut s: Server, token: &str) {
         let _ = client.send(Msg::Closed);
     });
     let mut fds = [0; 2];
-    // SAFETY: a pipe we own; the read end goes to a File below, the write end lives as long as the process.
+    // SAFETY: `fds` is a valid 2-element `c_int` array written by `libc::pipe`; on success we own both descriptors.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
         term::wake_to(fds[1]);
-        // SAFETY: fds[0] is the pipe's read end, owned by nothing else.
+        // SAFETY: `fds[0]` is a valid open file descriptor from `libc::pipe` above with no other owner.
         let mut pipe = unsafe { std::fs::File::from_raw_fd(fds[0]) };
         std::thread::spawn(move || {
             let mut b = [0u8; 64];

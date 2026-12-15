@@ -73,8 +73,9 @@ impl Term {
     }
 
     pub fn size(&self) -> (i32, i32) {
-        // SAFETY: TIOCGWINSZ fills a zeroed winsize.
+        // SAFETY: `libc::winsize` is a plain C struct where all-zero bytes is a valid initial state.
         let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: `TIOCGWINSZ` writes a `libc::winsize` into the valid mutable pointer `&mut ws` for stdout fd 1.
         let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0;
         if ok && ws.ws_row > 0 && ws.ws_col > 0 {
             (ws.ws_row as i32, ws.ws_col as i32)
@@ -138,14 +139,32 @@ pub fn exec(cmd: &mut Command) -> io::Error {
 
 /// Ends process `pid` (a child this editor started).
 pub fn terminate(pid: u32) {
-    // SAFETY: kill(2) on a child this editor started; a pid already reaped is harmless here.
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
+    // SAFETY: `pid` is verified in `1..=i32::MAX` so it cannot target process group 0 or `-1`;
+    // sending SIGTERM to a child pid (even if already reaped) is memory-safe.
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
 }
 
 /// `secs` since the epoch in local time.
 pub fn local_time(secs: libc::time_t) -> libc::tm {
-    // SAFETY: localtime_r fills a zeroed tm from a valid time_t.
+    // SAFETY: `libc::tm` is a plain C struct where all-zero bytes is a valid initial state.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `localtime_r` reads `&secs` and writes into the valid, non-aliasing mutable `tm` pointer.
     unsafe { libc::localtime_r(&secs, &mut tm) };
     tm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminate_ignores_zero_and_out_of_range_pids() {
+        // Must not call kill(0, SIGTERM) (process group) or kill(-1, SIGTERM) (all processes).
+        terminate(0);
+        terminate(i32::MAX as u32 + 1);
+        terminate(u32::MAX);
+    }
 }

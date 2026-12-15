@@ -17,13 +17,19 @@ extern "C" {
 
 pub fn compare(a: &str, b: &str) -> Ordering {
     static INIT: Once = Once::new();
-    // SAFETY: called once, before any strcoll, with a valid empty C string (use the environment's locale).
-    INIT.call_once(|| unsafe {
-        setlocale(LC_COLLATE, c"".as_ptr());
+    INIT.call_once(|| {
+        // SAFETY: called once via `Once` before any `strcoll`, passing a valid static NUL-terminated empty string
+        // to select the environment's `LC_COLLATE` locale.
+        unsafe {
+            setlocale(LC_COLLATE, c"".as_ptr());
+        }
     });
     match (CString::new(a), CString::new(b)) {
-        // SAFETY: both are valid NUL-terminated strings that outlive the call.
-        (Ok(x), Ok(y)) => unsafe { strcoll(x.as_ptr(), y.as_ptr()) }.cmp(&0).then_with(|| a.cmp(b)),
+        (Ok(x), Ok(y)) => {
+            // SAFETY: `x` and `y` are valid NUL-terminated C strings that remain alive for the duration of `strcoll`.
+            let ord = unsafe { strcoll(x.as_ptr(), y.as_ptr()) };
+            ord.cmp(&0).then_with(|| a.cmp(b))
+        }
         _ => a.cmp(b),
     }
 }

@@ -37,6 +37,7 @@ enum ToWorker {
     Reset { seq: u64, scope: Option<String>, lines: Vec<String> },
     Edit { seq: u64, change: Change, lines: Vec<String> },
     SetTheme(String),
+    #[allow(dead_code)]
     Viewport { first: usize, last: usize },
 }
 
@@ -63,6 +64,7 @@ pub struct Highlight {
 
 impl Highlight {
     /// Starts the worker; `wake` is written to after each batch it sends.
+    #[allow(dead_code)]
     pub fn start(vscode: PathBuf, wake: impl Fn() + Send + 'static) -> Highlight {
         Self::start_with_theme(vscode, "theme.json".into(), wake)
     }
@@ -95,6 +97,7 @@ impl Highlight {
     }
 
     /// Tells the worker which line range `[first, last]` is currently visible so it can flush viewport tokens promptly.
+    #[allow(dead_code)]
     pub fn set_viewport(&mut self, first: usize, last: usize) {
         let _ = self.tx.send(ToWorker::Viewport { first, last: last.max(first) });
     }

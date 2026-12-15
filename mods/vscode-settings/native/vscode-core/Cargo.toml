@@ -15,3 +15,6 @@ vscode-textmate = { path = "../vscode-textmate", optional = true }
 [features]
 # `vscode-core tokenize` (the TextMate tokenizer). Off by default: it needs a C compiler and triples the build time.
 tokenize = ["dep:vscode-textmate"]
+
+[lints]
+workspace = true

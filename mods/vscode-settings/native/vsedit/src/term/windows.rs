@@ -80,8 +80,9 @@ impl Term {
     }
 
     pub fn size(&self) -> (i32, i32) {
+        // SAFETY: `CONSOLE_SCREEN_BUFFER_INFO` is a POD Win32 struct where all-zero bytes is valid.
         let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
-        // SAFETY: fills a zeroed struct for our output handle.
+        // SAFETY: `self.output` is the standard output handle and `&mut info` is a valid writable struct pointer.
         let ok = unsafe { GetConsoleScreenBufferInfo(self.output, &mut info) } != 0;
         let w = info.srWindow;
         let (rows, cols) = (w.Bottom as i32 - w.Top as i32 + 1, w.Right as i32 - w.Left as i32 + 1);
@@ -120,16 +121,18 @@ impl Term {
         for rec in &records[..got as usize] {
             match rec.EventType as u32 {
                 KEY_EVENT => {
-                    // SAFETY: EventType says which union field is set.
+                    // SAFETY: `rec.EventType == KEY_EVENT` guarantees `rec.Event.KeyEvent` is the active union variant.
                     let k = unsafe { rec.Event.KeyEvent };
+                    // SAFETY: `ReadConsoleInputW` populates the UTF-16 `UnicodeChar` field of `uChar`.
                     let ch = unsafe { k.uChar.UnicodeChar };
                     if k.bKeyDown != 0 && ch != 0 {
                         units.extend(std::iter::repeat_n(ch, k.wRepeatCount.max(1) as usize));
                     }
                 }
                 MOUSE_EVENT => {
-                    // SAFETY: as above.
-                    if let Some(seq) = sgr_mouse(unsafe { &rec.Event.MouseEvent }, &mut self.buttons) {
+                    // SAFETY: `rec.EventType == MOUSE_EVENT` guarantees `rec.Event.MouseEvent` is the active union variant.
+                    let mouse = unsafe { &rec.Event.MouseEvent };
+                    if let Some(seq) = sgr_mouse(mouse, &mut self.buttons) {
                         units.extend(seq.encode_utf16());
                     }
                 }
@@ -215,8 +218,9 @@ pub fn terminate(pid: u32) {
 
 /// `secs` since the epoch in local time.
 pub fn local_time(secs: libc::time_t) -> libc::tm {
-    // SAFETY: localtime_s fills a zeroed tm from a valid time_t.
+    // SAFETY: `libc::tm` is a plain C struct where all-zero bytes is a valid initial state.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `localtime_s` reads `&secs` and writes into the valid, non-aliasing mutable `tm` pointer.
     unsafe { libc::localtime_s(&mut tm, &secs) };
     tm
 }

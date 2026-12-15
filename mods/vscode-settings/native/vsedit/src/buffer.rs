@@ -62,6 +62,7 @@ pub fn insert_at(at: Pos, text: impl Into<String>) -> Edit {
 }
 
 /// Classification of an edit operation for natural undo grouping (VS Code / rscode style).
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum EditKind {
     #[default]
