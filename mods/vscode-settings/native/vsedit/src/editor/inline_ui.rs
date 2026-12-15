@@ -58,12 +58,13 @@ fn usable(cfg: &Config) -> bool {
 impl Editor {
     pub fn inline_cfg(&mut self) -> Config {
         let s = &self.settings.inline;
-        if self.inline.cfg.as_ref().is_none_or(|c| &c.0 != s) {
-            let cfg = inline::config(s, usable);
-            let cfg = if inline::desktops_dir().is_some() { inline::via_desktop(cfg, s.enabled) } else { cfg };
-            self.inline.cfg = Some((s.clone(), cfg));
+        if let Some((_, cfg)) = self.inline.cfg.as_ref().filter(|c| &c.0 == s) {
+            return cfg.clone();
         }
-        self.inline.cfg.as_ref().unwrap().1.clone()
+        let cfg = inline::config(s, usable);
+        let cfg = if inline::desktops_dir().is_some() { inline::via_desktop(cfg, s.enabled) } else { cfg };
+        self.inline.cfg = Some((s.clone(), cfg.clone()));
+        cfg
     }
     fn health(&mut self, cfg: &Config) -> &mut Health {
         self.inline.health.entry(cfg.key.clone()).or_insert_with(|| Health::new(cfg.stop_after))
@@ -107,7 +108,7 @@ impl Editor {
         if self.text_chars() > inline::MAX_FILE_CHARS {
             return Some("The file is too large for inline suggestions".into());
         }
-        let h = self.head();
+        let h = self.buf.clamp(self.head());
         if !manual && (!inline::at_suggestable(&self.buf.lines[h.line], h.col) || inline::quiet_end(&self.buf.lines, h.line)) {
             return Some("position".into());
         }
@@ -132,9 +133,11 @@ impl Editor {
     fn inline_api_key(&mut self, cfg: &Config) -> Result<String, bool> {
         let stale = self.inline.keys.get(&cfg.provider).is_none_or(|(k, at)| cfg.hosted && k.is_err() && at.elapsed() > Duration::from_secs(10));
         if stale {
-            self.inline.keys.insert(cfg.provider.clone(), (inline::api_key(&cfg.provider).map(|k| k.0), Instant::now()));
+            let val = inline::api_key(&cfg.provider).map(|k| k.0);
+            self.inline.keys.insert(cfg.provider.clone(), (val.clone(), Instant::now()));
+            return val;
         }
-        self.inline.keys[&cfg.provider].0.clone()
+        self.inline.keys.get(&cfg.provider).map_or(Err(false), |(k, _)| k.clone())
     }
     pub fn inline_cancel(&mut self) {
         self.inline.due = None;
@@ -209,7 +212,7 @@ impl Editor {
         let key = format!("{}\0{version}\0{}\0{}\0{}\0{}", file.display(), at.line, at.col, cfg.key, cfg.multiline);
         if let Some((_, items)) = self.inline.cache.iter().find(|c| c.0 == key) {
             let items = items.clone();
-            return self.inline_show(items, at, version);
+            return self.inline_show(items, &file, at, version);
         }
         let api_key = match desk {
             Some((_, token)) => token,
@@ -227,19 +230,20 @@ impl Editor {
         let req = inline::request(&work_cfg, &ctx, true, &api_key);
         // the reply streams in: its complete lines show as they come (a job each); reading stops where the block ends, at
         // a loop (or at prose)
-        let (tx, part_ctx) = (self.ls.jobs.0.clone(), ctx.clone());
+        let (tx, part_ctx, part_file) = (self.ls.jobs.0.clone(), ctx.clone(), file.clone());
         let mut shown = String::new();
         let partial = move |text: &str| {
-            let lines = &text[..text.rfind('\n').map_or(0, |i| i + 1)];
+            let lines = text.get(..text.rfind('\n').map_or(0, |i| i + 1)).unwrap_or("");
             let (r, why) = inline::clean(lines, &part_ctx, work_cfg.multiline);
             if why == Some("prose") {
                 return true;
             }
             if let Some(r) = r.filter(|r| *r != shown) {
                 shown = r.clone();
+                let f = part_file.clone();
                 let _ = tx.send(Box::new(move |ed: &mut Editor| {
                     if ed.inline.gen == gen {
-                        ed.inline_show(vec![r], at, version);
+                        ed.inline_show(vec![r], &f, at, version);
                     }
                 }));
                 term::wake();
@@ -300,15 +304,15 @@ impl Editor {
                         ed.inline.cache.remove(0);
                     }
                     ed.inline.cache.push((key, good.clone()));
-                    ed.inline_show(good, at, version);
-                } else if ed.inline.ghost.as_ref().is_some_and(|g| g.version == version && g.at == at) {
+                    ed.inline_show(good, &file, at, version);
+                } else if ed.inline.ghost.as_ref().is_some_and(|g| g.file == file && g.version == version && g.at == at) {
                     ed.inline.ghost = None; // lines shown while streaming
                 }
             },
         );
     }
-    fn inline_show(&mut self, items: Vec<String>, at: Pos, version: u64) {
-        if self.buf.version != version || self.head() != at || !self.empty() || self.popup.is_some() || self.prompt.is_some() {
+    fn inline_show(&mut self, items: Vec<String>, file: &std::path::Path, at: Pos, version: u64) {
+        if self.file != file || self.buf.version != version || self.head() != at || !self.empty() || self.popup.is_some() || self.prompt.is_some() {
             return;
         }
         self.inline.ghost = Some(Ghost { file: self.file.clone(), version, at, items, index: 0 });
@@ -319,7 +323,8 @@ impl Editor {
         if g.file != self.file || g.version != self.buf.version || self.folds.is_hidden(g.at.line) {
             return None;
         }
-        Some((g.at.line, g.at.col, g.items[g.index].split('\n').map(String::from).collect()))
+        let item = g.items.get(g.index)?;
+        Some((g.at.line, g.at.col, item.split('\n').map(String::from).collect()))
     }
     /// A key or typed text while a suggestion shows: its commands (Tab, Esc, ⌘→ …, keymap.json's `when` keys), or typing
     /// what it starts with, which keeps the rest without asking again. True when handled here.
@@ -334,14 +339,15 @@ impl Editor {
                 None => false,
             },
             Ev::Text(t) => {
+                let Some(current) = g.items.get(g.index) else { return false };
                 let text = t.replace("\r\n", "\n").replace('\r', "\n");
-                let mut order = vec![g.items[g.index].clone()];
+                let mut order = vec![current.clone()];
                 order.extend(g.items.iter().enumerate().filter(|(i, _)| *i != g.index).map(|(_, s)| s.clone()));
                 let left = inline::type_through(&order, &text);
                 self.typed(t);
-                let h = self.head();
+                let h = self.buf.clamp(self.head());
                 if let Some(left) = left.filter(|_| h.line == g.at.line && !text.contains('\n')) {
-                    let rest = self.buf.lines[h.line][h.col..].to_string();
+                    let rest = self.buf.lines.get(h.line).and_then(|l| l.get(h.col..)).unwrap_or("").to_string();
                     let items: Vec<String> = left.iter().map(|s| inline::trim_line_suffix(s, &rest)).filter(|s| !s.is_empty()).collect();
                     if !items.is_empty() {
                         self.inline.ghost = Some(Ghost { version: self.buf.version, at: h, items, index: 0, ..g });
@@ -357,12 +363,13 @@ impl Editor {
     /// its next line break; the rest still showing.
     pub fn inline_accept(&mut self, part: u8) {
         let Some(g) = self.inline.ghost.clone() else { return };
-        let text = &g.items[g.index];
+        let Some(text) = g.items.get(g.index) else { return };
         let n = match part {
             1 => inline::next_word_len(text),
             2 => inline::next_line_len(text),
             _ => text.len(),
         };
+        let n = super::clamp_char_boundary(text, n);
         let (part, rest) = text.split_at(n);
         self.insert(part, false);
         self.buf.seal();
@@ -374,8 +381,10 @@ impl Editor {
     }
     pub fn inline_cycle(&mut self, dir: i32) {
         if let Some(g) = self.inline.ghost.as_mut() {
-            let n = g.items.len() as i32;
-            g.index = ((g.index as i32 + dir).rem_euclid(n)) as usize;
+            if !g.items.is_empty() {
+                let n = g.items.len() as i32;
+                g.index = ((g.index as i32 + dir).rem_euclid(n)) as usize;
+            }
         }
     }
     pub fn inline_trigger(&mut self) {

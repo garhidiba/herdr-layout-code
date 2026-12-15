@@ -47,9 +47,19 @@ fn class_of(c: char) -> u8 {
     }
 }
 
+/// Clamp a byte index to `line` on a valid UTF-8 character boundary.
+pub(super) fn clamp_char_boundary(line: &str, col: usize) -> usize {
+    let mut i = col.min(line.len());
+    while i > 0 && !line.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 /// Skip spaces, then one run of word characters or of punctuation.
-pub fn word_right(line: &str, mut col: usize) -> usize {
-    let at = |i: usize| line[i..].chars().next();
+pub fn word_right(line: &str, col: usize) -> usize {
+    let mut col = clamp_char_boundary(line, col);
+    let at = |i: usize| line.get(i..)?.chars().next();
     while let Some(c) = at(col).filter(|c| class_of(*c) == 0) {
         col += c.len_utf8();
     }
@@ -60,8 +70,9 @@ pub fn word_right(line: &str, mut col: usize) -> usize {
     col
 }
 
-pub fn word_left(line: &str, mut col: usize) -> usize {
-    let before = |i: usize| line[..i].chars().next_back();
+pub fn word_left(line: &str, col: usize) -> usize {
+    let mut col = clamp_char_boundary(line, col);
+    let before = |i: usize| line.get(..i)?.chars().next_back();
     while let Some(c) = before(col).filter(|c| class_of(*c) == 0) {
         col -= c.len_utf8();
     }
@@ -74,7 +85,9 @@ pub fn word_left(line: &str, mut col: usize) -> usize {
 
 /// VS Code's "Col": characters before the cursor, tabs counted to the next tab stop.
 pub fn visible_column(line: &str, index: usize, tab: usize) -> usize {
-    line[..index].chars().fold(0, |c, ch| if ch == '\t' { c + tab - c % tab } else { c + 1 })
+    let end = clamp_char_boundary(line, index);
+    let tab = tab.max(1);
+    line.get(..end).unwrap_or("").chars().fold(0, |c, ch| if ch == '\t' { c + tab - c % tab } else { c + 1 })
 }
 
 fn utf16_len(s: &str) -> usize {
@@ -632,7 +645,8 @@ impl Editor {
             return self.folds.line_at_row(v);
         }
         let n = self.buf.lines.len();
-        let l = self.wrap_rows.start[..n].partition_point(|&s| s <= v).saturating_sub(1);
+        let starts = self.wrap_rows.start.get(..n).unwrap_or(&self.wrap_rows.start);
+        let l = starts.partition_point(|&s| s <= v).saturating_sub(1);
         self.folds.visible(l)
     }
     pub fn view_count(&mut self) -> usize {
@@ -804,8 +818,11 @@ impl Editor {
         }
         let closers = self.live_closers();
         let (Pos { line, col }, empty) = (self.head(), self.empty());
-        if text.chars().count() == 1 && self.auto_close(text.chars().next().unwrap(), &closers) {
-            return;
+        let mut chars = text.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            if self.auto_close(ch, &closers) {
+                return;
+            }
         }
         self.insert(&text, !text.contains('\n'));
         if empty && !text.contains('\n') {
@@ -849,24 +866,26 @@ impl Editor {
                 self.set_closers(closers.iter().copied().filter(|q| *q != pos(line, col)).collect());
             }
             Typed::Wrap => {
+                let Some(close) = close else { return false };
                 let (s, e) = self.range();
                 let before = self.sel;
                 let n = ch.len_utf8();
                 let shift = |p: Pos| if p.line == s.line { pos(p.line, p.col + n) } else { p };
                 let after = Sel { anchor: shift(before.anchor), head: shift(before.head) };
-                self.apply(vec![insert_at(e, close.unwrap().to_string()), insert_at(s, ch.to_string())], before, Some(after), false);
+                self.apply(vec![insert_at(e, close.to_string()), insert_at(s, ch.to_string())], before, Some(after), false);
                 self.sel = after;
                 self.buf.seal();
                 self.reveal();
             }
             Typed::Pair => {
+                let Some(close) = close else { return false };
                 let at = pos(line, col + ch.len_utf8());
                 let before = self.sel;
-                self.apply(vec![insert_at(self.head(), format!("{ch}{}", close.unwrap()))], before, Some(caret(at)), true);
+                self.apply(vec![insert_at(self.head(), format!("{ch}{close}"))], before, Some(caret(at)), true);
                 self.sel = caret(at);
                 self.goal = None;
                 self.reveal();
-                let mut next = shift_closers(closers, line, col, (ch.len_utf8() + close.unwrap().len_utf8()) as i64);
+                let mut next = shift_closers(closers, line, col, (ch.len_utf8() + close.len_utf8()) as i64);
                 next.push(at);
                 self.set_closers(next);
             }
@@ -886,7 +905,7 @@ impl Editor {
             let (s, e) = self.range();
             return self.delete_range(s, e);
         }
-        let Pos { line, col } = self.head();
+        let Pos { line, col } = self.buf.clamp(self.head());
         let text = self.buf.lines[line].clone();
         let closers = self.live_closers();
         if col == 0 {
@@ -898,15 +917,16 @@ impl Editor {
         }
         let here = closers.contains(&pos(line, col));
         if !word && autoclose::deletes_pair(self.scope.as_deref(), &text, col, here) {
-            let b = text[..col].chars().next_back().unwrap().len_utf8();
-            let a = text[col..].chars().next().unwrap().len_utf8();
-            self.delete_range(pos(line, col - b), pos(line, col + a));
-            let rest: Vec<Pos> = closers.into_iter().filter(|q| *q != pos(line, col)).collect();
-            self.set_closers(shift_closers(&rest, line, col, -((a + b) as i64)));
-            return;
+            if let (Some(prev), Some(next)) = (text.get(..col).and_then(|s| s.chars().next_back()), text.get(col..).and_then(|s| s.chars().next())) {
+                let (b, a) = (prev.len_utf8(), next.len_utf8());
+                self.delete_range(pos(line, col - b), pos(line, col + a));
+                let rest: Vec<Pos> = closers.into_iter().filter(|q| *q != pos(line, col)).collect();
+                self.set_closers(shift_closers(&rest, line, col, -((a + b) as i64)));
+                return;
+            }
         }
         let mut to = if word { word_left(&text, col) } else { prev_index(&text, col) };
-        let lead = &text[..col];
+        let lead = text.get(..col).unwrap_or("");
         if !word && !self.indent.use_tabs && !lead.is_empty() && lead.bytes().all(|b| b == b' ') {
             to = col - ((col - 1) % self.tab() + 1); // to the previous tab stop
         }
@@ -938,10 +958,12 @@ impl Editor {
     }
     fn enter(&mut self) {
         let (s, e) = self.range();
+        let (s, e) = (self.buf.clamp(s), self.buf.clamp(e));
         let text = &self.buf.lines[s.line];
-        let indent: String = text[..s.col].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        let before = text[..s.col].trim_end().chars().last();
-        let after = self.buf.lines[e.line][e.col..].trim_start().chars().next();
+        let before_slice = text.get(..s.col).unwrap_or("");
+        let indent: String = before_slice.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let before = before_slice.trim_end().chars().last();
+        let after = self.buf.lines.get(e.line).and_then(|l| l.get(e.col..)).and_then(|s| s.trim_start().chars().next());
         let pair = match before {
             Some('{') => Some('}'),
             Some('[') => Some(']'),
@@ -1121,10 +1143,10 @@ impl Editor {
     /// The word under/before p: (text, start, end).
     pub fn word_at(&self, p: Pos) -> Option<(String, Pos, Pos)> {
         let p = self.buf.clamp(p); // a head past its line's end (a drag onto a shorter line) must not slice out of bounds
-        let t = &self.buf.lines[p.line];
-        let s = t[..p.col].char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(p.col, |(i, _)| i);
-        let e = p.col + t[p.col..].chars().take_while(|c| is_word_char(*c)).map(char::len_utf8).sum::<usize>();
-        (s < e).then(|| (t[s..e].to_string(), pos(p.line, s), pos(p.line, e)))
+        let t = self.buf.lines.get(p.line)?;
+        let s = t.get(..p.col)?.char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(p.col, |(i, _)| i);
+        let e = p.col + t.get(p.col..)?.chars().take_while(|c| is_word_char(*c)).map(char::len_utf8).sum::<usize>();
+        (s < e).then(|| t.get(s..e).map(|w| (w.to_string(), pos(p.line, s), pos(p.line, e)))).flatten()
     }
     fn select_next_occurrence(&mut self) {
         if self.empty() {
@@ -1142,8 +1164,8 @@ impl Editor {
         let n = self.buf.lines.len();
         for k in 0..=n {
             let l = (e.line + k) % n;
-            let from = if k == 0 { e.col } else { 0 };
-            if let Some(i) = self.buf.lines[l][from..].find(&text).map(|i| i + from) {
+            let from = if k == 0 { clamp_char_boundary(&self.buf.lines[l], e.col) } else { 0 };
+            if let Some(i) = self.buf.lines[l].get(from..).and_then(|s| s.find(&text)).map(|i| i + from) {
                 if !(k == n && i >= s.col) {
                     self.sel = Sel { anchor: pos(l, i), head: pos(l, i + text.len()) };
                     self.buf.seal();
@@ -1284,7 +1306,11 @@ impl Editor {
         let from = e.col.saturating_sub(close.len()).max(if s.line == e.line { a.map_or(0, |a| a + open.len()) } else { 0 });
         let mut b = index_of(last, close, from);
         if let (Some(i), Some(j)) = (a, b) {
-            let inside = if s.line == e.line { first[i + open.len()..j].to_string() } else { format!("{}\n{}", &first[i + open.len()..], &last[..j]) };
+            let inside = if s.line == e.line {
+                first.get(i + open.len()..j).unwrap_or("").to_string()
+            } else {
+                format!("{}\n{}", first.get(i + open.len()..).unwrap_or(""), last.get(..j).unwrap_or(""))
+            };
             if inside.contains(close) {
                 (a, b) = (None, None); // `/* a */ b /* c */`: not one comment
             }
@@ -1566,7 +1592,9 @@ impl Editor {
             _ => {}
         }
         if let Some(Act::OpenFind(replace)) = act {
-            self.prompt.as_mut().unwrap().replace = replace;
+            if let Some(p) = self.prompt.as_mut() {
+                p.replace = replace;
+            }
             self.find.field = if replace { Field::Replace } else { Field::Query };
             return;
         }
@@ -1605,15 +1633,16 @@ impl Editor {
     // ----- folding -----
     pub fn fold_ranges(&mut self) -> Vec<Range> {
         let key = (self.buf.version, self.tab());
-        if self.ranges.as_ref().is_none_or(|r| (r.0, r.1) != key) {
-            let list = folding::fold_ranges(&self.buf.lines, self.tab(), folding::off_side(self.scope.as_deref()));
-            if self.folds.sync(&list) {
-                let l = self.head().line;
-                self.folds.reveal(l);
-            }
-            self.ranges = Some((key.0, key.1, list));
+        if let Some(r) = self.ranges.as_ref().filter(|r| (r.0, r.1) == key) {
+            return r.2.clone();
         }
-        self.ranges.as_ref().unwrap().2.clone()
+        let list = folding::fold_ranges(&self.buf.lines, self.tab(), folding::off_side(self.scope.as_deref()));
+        if self.folds.sync(&list) {
+            let l = self.head().line;
+            self.folds.reveal(l);
+        }
+        self.ranges = Some((key.0, key.1, list.clone()));
+        list
     }
     fn collapse(&mut self, ranges: &[Range]) -> bool {
         if !self.folds.collapse(ranges) {
@@ -1961,7 +1990,8 @@ impl Editor {
         let current = (&self.file, &self.buf, self.head());
         for (file, buf, h) in std::iter::once(current).chain(self.docs.iter().map(|d| (&d.file, &d.buf, d.sel.head))) {
             if buf.dirty() {
-                let col = utf16_len(&buf.lines[h.line][..h.col]);
+                let h = buf.clamp(h);
+                let col = buf.lines.get(h.line).and_then(|l| l.get(..h.col)).map_or(0, utf16_len);
                 let _ = backup::write(file, &buf.all_text(), (h.line, col));
             }
         }
@@ -2403,7 +2433,8 @@ impl Editor {
 
     pub fn popup_event(&mut self, ev: &Ev, term: Option<&mut Term>) {
         let area = crate::overlays::Area { c: &self.c, rows: self.rows, cols: self.cols };
-        match self.popup.as_mut().unwrap() {
+        let Some(popup) = self.popup.as_mut() else { return };
+        match popup {
             Popup::Dialog(d) => match d.event(ev) {
                 Outcome::Stay => {}
                 Outcome::Close => self.popup = None,
@@ -2650,13 +2681,19 @@ fn shift_closers(at: &[Pos], line: usize, col: usize, delta: i64) -> Vec<Pos> {
 
 /// `hay.indexOf(needle, from)`: the first match starting at or after byte `from`.
 fn index_of(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
     hay.as_bytes().get(from..)?.windows(needle.len()).position(|w| w == needle.as_bytes()).map(|i| i + from)
 }
 
 /// `hay.lastIndexOf(needle, at_most)`: the last match starting at or before byte `at_most`.
 fn last_index_of(hay: &str, needle: &str, at_most: usize) -> Option<usize> {
-    let end = (at_most + needle.len()).min(hay.len());
-    hay.as_bytes()[..end].windows(needle.len()).rposition(|w| w == needle.as_bytes())
+    if needle.is_empty() {
+        return None;
+    }
+    let end = at_most.saturating_add(needle.len()).min(hay.len());
+    hay.as_bytes().get(..end)?.windows(needle.len()).rposition(|w| w == needle.as_bytes())
 }
 
 /// The byte offset of UTF-16 offset `u` in `line` (clamped).
@@ -4124,5 +4161,54 @@ pub(crate) mod tests {
         assert!(s[3].contains("foo") && s[4].contains("bar") && s[5].contains("eta theta"), "{s:?}");
         ed.inline.ghost = None;
         assert_eq!(ed.cell_to_pos(1, 3).line, 0, "a gutter click on a continuation row is that line's (Shift+click extends through it)");
+    }
+
+    #[test]
+    fn word_motion_and_visible_column_guard_utf8_boundaries_and_out_of_bounds() {
+        // Korean (3 bytes each) + emoji (4 bytes each) + ASCII
+        let s = "한글 🚀abc";
+        // '한' = 0..3, '글' = 3..6, ' ' = 6..7, '🚀' = 7..11, 'a' = 11..12, 'b' = 12..13, 'c' = 13..14
+        assert_eq!(word_right(s, 1), 6); // mid '한' clamps to 0 -> moves past "한글"
+        assert_eq!(word_right(s, 4), 6); // mid '글' clamps to 3 -> moves past "글"
+        assert_eq!(word_right(s, 9), 11); // mid '🚀' clamps to 7 -> moves past "🚀"
+        assert_eq!(word_right(s, 999), s.len()); // past end clamps safely
+        assert_eq!(word_right("", 0), 0);
+        assert_eq!(word_right("", 50), 0);
+
+        assert_eq!(word_left(s, 2), 0); // mid '한' clamps to 0 -> stays 0
+        assert_eq!(word_left(s, 5), 0); // mid '글' clamps to 3 -> moves before "한"
+        assert_eq!(word_left(s, 9), 0); // mid '🚀' clamps to 7 -> skips space + "한글"
+        assert_eq!(word_left(s, 999), 11); // past end clamps to len -> moves before "abc"
+        assert_eq!(word_left("", 0), 0);
+        assert_eq!(word_left("", 50), 0);
+
+        assert_eq!(visible_column(s, 1, 4), 0); // mid '한' clamps to 0
+        assert_eq!(visible_column(s, 4, 4), 1); // mid '글' clamps to 3 ("한" = 1 char)
+        assert_eq!(visible_column(s, 9, 4), 3); // mid '🚀' clamps to 7 ("한글 " = 3 chars)
+        assert_eq!(visible_column(s, 999, 4), 7); // clamped to full string
+        assert_eq!(visible_column("\t한", 4, 0), 2); // tab == 0 guarded to 1
+        assert_eq!(visible_column("", 10, 4), 0);
+    }
+
+    #[test]
+    fn popup_event_hot_exit_and_empty_ghost_do_not_panic() {
+        let mut ed = editor("/tmp/guard-test.txt", &["한글", "🚀"]);
+        // popup_event when popup is None
+        ed.popup = None;
+        ed.popup_event(&key("escape"), None);
+
+        // hot_exit when sel.head is out-of-bounds / mid-UTF-8
+        ed.typed("x");
+        ed.sel = caret(pos(0, 2)); // inside '한'
+        ed.hot_exit();
+        ed.sel = caret(pos(99, 99)); // out-of-bounds line and col
+        ed.hot_exit();
+        backup::remove(&ed.file);
+
+        // empty ghost items should not panic on ghost_view / inline_cycle / inline_accept
+        ed.inline.ghost = Some(super::inline_ui::Ghost { file: ed.file.clone(), version: ed.buf.version, at: pos(0, 0), items: vec![], index: 0 });
+        assert_eq!(ed.ghost_view(), None);
+        ed.inline_cycle(1);
+        ed.inline_accept(0);
     }
 }
