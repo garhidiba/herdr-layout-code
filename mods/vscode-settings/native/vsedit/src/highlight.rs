@@ -37,6 +37,7 @@ enum ToWorker {
     Reset { seq: u64, scope: Option<String>, lines: Vec<String> },
     Edit { seq: u64, change: Change, lines: Vec<String> },
     SetTheme(String),
+    Viewport { first: usize, last: usize },
 }
 
 enum FromWorker {
@@ -93,13 +94,24 @@ impl Highlight {
         let _ = self.tx.send(ToWorker::Reset { seq: self.seq, scope: scope.map(str::to_string), lines: lines.to_vec() });
     }
 
+    /// Tells the worker which line range `[first, last]` is currently visible so it can flush viewport tokens promptly.
+    pub fn set_viewport(&mut self, first: usize, last: usize) {
+        let _ = self.tx.send(ToWorker::Viewport { first, last: last.max(first) });
+    }
+
     /// The buffer changed (its changes since the last call, in order); `lines` is the text after them.
     pub fn edited(&mut self, changes: &[Change], lines: &[String]) {
         let Some(c) = compose(changes) else { return };
+        let start = c.start.min(self.tokens.len());
+        let end = c.start.saturating_add(c.removed).min(self.tokens.len());
+        let lines_start = c.start.min(lines.len());
+        let lines_end = c.start.saturating_add(c.inserted).min(lines.len());
+        let slice = lines[lines_start..lines_end].to_vec();
+        let applied = Change { start, removed: end - start, inserted: slice.len() };
         self.seq += 1;
-        self.tokens.splice(c.start..c.start + c.removed, std::iter::repeat_n(None, c.inserted));
-        self.log.push((self.seq, c));
-        let _ = self.tx.send(ToWorker::Edit { seq: self.seq, change: c, lines: lines[c.start..c.start + c.inserted].to_vec() });
+        self.tokens.splice(start..end, std::iter::repeat_n(None, applied.inserted));
+        self.log.push((self.seq, applied));
+        let _ = self.tx.send(ToWorker::Edit { seq: self.seq, change: applied, lines: slice });
     }
 
     fn apply(&mut self, msg: FromWorker, lines: &[String]) {
@@ -119,8 +131,8 @@ impl Highlight {
                 let later: Vec<Change> = self.log.iter().filter(|(s, _)| *s > seq).map(|(_, c)| *c).collect();
                 'items: for (mut line, toks) in items {
                     for c in &later {
-                        if line >= c.start + c.removed {
-                            line = line + c.inserted - c.removed;
+                        if line >= c.start.saturating_add(c.removed) {
+                            line = (line - c.removed).saturating_add(c.inserted);
                         } else if line >= c.start {
                             continue 'items; // edited since: the worker tokenizes it again
                         }
@@ -348,6 +360,7 @@ struct Worker {
     long: Vec<Option<LongLine>>,
     valid_to: usize,
     edit_end: Option<usize>,
+    viewport: Option<(usize, usize)>,
     out: Vec<(usize, Vec<u32>)>,
     flushed: Instant,
 }
@@ -369,6 +382,7 @@ impl Worker {
             long: vec![],
             valid_to: 0,
             edit_end: None,
+            viewport: None,
             out: vec![],
             flushed: Instant::now(),
         }
@@ -424,29 +438,40 @@ impl Worker {
             ToWorker::Edit { seq, change: c, lines } => {
                 self.flush();
                 self.seq = seq;
-                let n = c.inserted;
-                self.lines.splice(c.start..c.start + c.removed, lines);
-                self.states.splice(c.start..c.start + c.removed, std::iter::repeat_n(None, n));
-                let keep = if c.removed == 1 && n == 1 { self.long[c.start].take() } else { None };
-                let mut fill: Vec<Option<LongLine>> = (0..n).map(|_| None).collect();
+                let start = c.start.min(self.lines.len());
+                let end = c.start.saturating_add(c.removed).min(self.lines.len());
+                let removed = end - start;
+                let inserted = lines.len();
+                self.lines.splice(start..end, lines);
+                self.states.splice(start..end, std::iter::repeat_n(None, inserted));
+                let keep = if removed == 1 && inserted == 1 { self.long[start].take() } else { None };
+                let mut fill: Vec<Option<LongLine>> = (0..inserted).map(|_| None).collect();
                 if keep.is_some() {
                     fill[0] = keep;
                 }
-                self.long.splice(c.start..c.start + c.removed, fill);
+                self.long.splice(start..end, fill);
                 if let Some(e) = self.edit_end.as_mut() {
-                    if *e >= c.start + c.removed {
-                        *e = *e + n - c.removed;
+                    if *e >= end {
+                        *e = (*e - removed).saturating_add(inserted);
                     }
                 }
-                let last = (c.start + n).saturating_sub(1);
+                let last = start.saturating_add(inserted).saturating_sub(1);
                 self.edit_end = Some(self.edit_end.map_or(last, |e| e.max(last)));
-                self.valid_to = self.valid_to.min(c.start);
+                self.valid_to = self.valid_to.min(start);
                 true
             }
             ToWorker::SetTheme(theme_file) => {
                 self.theme_file = theme_file;
                 self.viewer = None;
                 self.grammars.clear();
+                true
+            }
+            ToWorker::Viewport { first, last } => {
+                let range = (first, last.max(first));
+                self.viewport = Some(range);
+                if self.out.iter().any(|(l, _)| *l >= range.0 && *l <= range.1) {
+                    return self.flush();
+                }
                 true
             }
         }
@@ -507,6 +532,22 @@ impl Worker {
         self.grammar().is_some() && self.valid_to < self.lines.len()
     }
 
+    fn should_flush(&self) -> bool {
+        if self.out.is_empty() {
+            return false;
+        }
+        if self.flushed.elapsed() >= Duration::from_millis(12) || self.out.len() >= 256 {
+            return true;
+        }
+        if let Some((first, last)) = self.viewport {
+            let has_visible = self.out.iter().any(|(l, _)| *l >= first && *l <= last);
+            if has_visible && (self.valid_to > last || self.out.len() >= 32) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn run(mut self) {
         loop {
             let msg = if self.pending() {
@@ -531,7 +572,7 @@ impl Worker {
                 continue;
             }
             self.step();
-            if (self.flushed.elapsed() >= Duration::from_millis(12) || self.out.len() >= 256) && !self.flush() {
+            if self.should_flush() && !self.flush() {
                 return;
             }
         }
@@ -571,5 +612,136 @@ mod tests {
         assert_eq!(to_bytes("a한b", &[0, 7, 1, 8, 2, 9]), vec![(0, 7), (1, 8), (4, 9)]);
         assert_eq!(to_bytes("😀x", &[0, 1, 2, 2]), vec![(0, 1), (4, 2)]);
         assert_eq!(token_index(&vec![(0, 0), (3, 1), (5, 2)], 4), 1);
+    }
+
+    fn dummy_highlight(line_count: usize) -> (Highlight, Receiver<ToWorker>, Sender<FromWorker>) {
+        let (tx, worker_rx) = mpsc::channel();
+        let (worker_tx, rx) = mpsc::channel();
+        let hl = Highlight {
+            tx,
+            rx,
+            tokens: vec![None; line_count],
+            color_map: vec![],
+            has_grammar: true,
+            ready: true,
+            seq: 1,
+            reset_seq: 1,
+            log: vec![],
+            generation: 0,
+        };
+        (hl, worker_rx, worker_tx)
+    }
+
+    #[test]
+    fn apply_adjusts_line_offsets_without_overflow_or_underflow() {
+        let mut lines: Vec<String> = (0..6).map(|i| format!("line {i}")).collect();
+        let (mut hl, _wrx, _wtx) = dummy_highlight(lines.len());
+        // Edit at seq 2: delete 2 lines at line 1 and insert 1 line -> net -1 line.
+        lines.splice(1..3, ["replaced".to_string()]);
+        hl.edited(&[Change { start: 1, removed: 2, inserted: 1 }], &lines);
+
+        // Stale tokens from seq 1: line 0 stays 0, lines 1..3 are dropped, line 4 shifts to 3, usize::MAX saturates safely.
+        hl.apply(
+            FromWorker::Tokens {
+                seq: 1,
+                items: vec![(0, vec![0, 11]), (1, vec![0, 22]), (2, vec![0, 33]), (4, vec![0, 44]), (usize::MAX, vec![0, 55])],
+            },
+            &lines,
+        );
+        assert_eq!(hl.line(0), Some(&vec![(0, 11)]));
+        assert_eq!(hl.line(1), None);
+        assert_eq!(hl.line(3), Some(&vec![(0, 44)]));
+    }
+
+    #[test]
+    fn worker_edit_clamps_out_of_bounds_ranges_without_panicking() {
+        let (_tx, worker_rx) = mpsc::channel();
+        let (worker_tx, _rx) = mpsc::channel();
+        let mut w = Worker::new(PathBuf::from("."), "theme.json".into(), worker_rx, worker_tx, Box::new(|| {}));
+        w.lines = vec!["a".into(), "b".into()];
+        w.states = vec![None; 2];
+        w.long = vec![None, None];
+        w.valid_to = 2;
+
+        // c.start + c.removed > self.lines.len()
+        assert!(w.handle(ToWorker::Edit {
+            seq: 2,
+            change: Change { start: 1, removed: 10, inserted: 2 },
+            lines: vec!["x".into(), "y".into()],
+        }));
+        assert_eq!(w.lines, vec!["a", "x", "y"]);
+        assert_eq!(w.states.len(), w.lines.len());
+        assert_eq!(w.long.len(), w.lines.len());
+        assert_eq!(w.valid_to, 1);
+
+        // c.start > self.lines.len()
+        assert!(w.handle(ToWorker::Edit {
+            seq: 3,
+            change: Change { start: 99, removed: 5, inserted: 1 },
+            lines: vec!["z".into()],
+        }));
+        assert_eq!(w.lines, vec!["a", "x", "y", "z"]);
+        assert_eq!(w.states.len(), w.lines.len());
+        assert_eq!(w.long.len(), w.lines.len());
+    }
+
+    #[test]
+    fn viewport_priority_flushes_visible_lines_promptly() {
+        let (mut hl, worker_rx, _worker_tx) = dummy_highlight(100);
+        hl.set_viewport(20, 40);
+        match worker_rx.try_recv() {
+            Ok(ToWorker::Viewport { first, last }) => assert_eq!((first, last), (20, 40)),
+            _ => panic!("expected ToWorker::Viewport"),
+        }
+
+        let (_tx, rx2) = mpsc::channel();
+        let (wtx2, out_rx) = mpsc::channel();
+        let mut w = Worker::new(PathBuf::from("."), "theme.json".into(), rx2, wtx2, Box::new(|| {}));
+        w.seq = 1;
+        w.valid_to = 41;
+        w.out.push((35, vec![0, 7]));
+        // Without viewport, 1 item well under 12ms should not flush yet.
+        assert!(!w.should_flush());
+        // Setting viewport [20, 40] flushes immediately because out already holds visible line 35.
+        assert!(w.handle(ToWorker::Viewport { first: 20, last: 40 }));
+        match out_rx.try_recv() {
+            Ok(FromWorker::Tokens { seq: 1, items }) => assert_eq!(items, vec![(35, vec![0, 7])]),
+            _ => panic!("expected immediate viewport flush"),
+        }
+        // Subsequent visible line past viewport end triggers should_flush() without waiting for 256 items.
+        w.out.push((40, vec![0, 9]));
+        w.valid_to = 41;
+        assert!(w.should_flush());
+    }
+
+    #[test]
+    fn large_buffer_compose_edited_and_apply_regression() {
+        let mut lines: Vec<String> = (0..10_000).map(|i| format!("const x_{i} = {i};")).collect();
+        let (mut hl, _wrx, _wtx) = dummy_highlight(lines.len());
+
+        let start = Instant::now();
+        // Compose multiple edits across a 10,000-line file
+        let changes = [
+            Change { start: 5_000, removed: 1, inserted: 3 },
+            Change { start: 100, removed: 2, inserted: 1 },
+            Change { start: 9_990, removed: 5, inserted: 2 },
+        ];
+        let composed = compose(&changes).expect("non-empty changes");
+        assert_eq!(composed.start, 100);
+
+        // Apply a concrete multi-line edit near the top and verify stale token remapping at the bottom
+        let edit_change = Change { start: 10, removed: 3, inserted: 8 }; // +5 lines
+        lines.splice(10..13, (0..8).map(|i| format!("let inserted_{i} = {i};")));
+        hl.edited(&[edit_change], &lines);
+        assert_eq!(hl.tokens.len(), 10_005);
+
+        let batch: Vec<(usize, Vec<u32>)> = (0..10_000).step_by(50).map(|l| (l, vec![0, (l as u32) + 1])).collect();
+        hl.apply(FromWorker::Tokens { seq: 1, items: batch }, &lines);
+        let elapsed = start.elapsed();
+
+        assert_eq!(hl.line(0), Some(&vec![(0, 1)]));
+        assert_eq!(hl.line(55), Some(&vec![(0, 51)]));
+        assert_eq!(hl.line(9_955), Some(&vec![(0, 9_951)]));
+        assert!(elapsed.as_millis() < 2_000, "10,000-line highlight compose+edited+apply took too long: {elapsed:?}");
     }
 }
