@@ -48,7 +48,7 @@ pub fn write(file: &Path, text: &str, cursor: (usize, usize)) -> std::io::Result
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    let out = backup_file(file);
+    let out = dir.join(format!("{}.json", path_hash(&file.to_string_lossy())));
     let tmp = out.with_extension(format!("json.{}.{}.tmp", std::process::id(), crate::file::random_suffix()));
     let v = json!({ "path": file.to_string_lossy(), "text": text, "cursor": { "line": cursor.0, "col": cursor.1 }, "time": now_ms() as u64,
         "mtimeMs": st.map(|s| s.mtime_ms), "size": st.map(|s| s.size) });
@@ -128,6 +128,7 @@ mod tests {
 
     #[test]
     fn write_uses_restricted_permissions_for_dir_and_file() {
+        let _ = crate::editor::tests::scratch();
         let _env = crate::inline::test_env_lock();
         let dir = std::env::temp_dir().join(format!("vsedit-backup-perm-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
